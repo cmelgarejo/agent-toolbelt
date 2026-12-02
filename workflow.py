@@ -1,0 +1,170 @@
+"""Durable manual handoffs and an independent command gate."""
+import argparse
+import hashlib
+import json
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+
+def snapshot(repo):
+    def git(*args, check=True):
+        return subprocess.run(["git", *args], cwd=repo, capture_output=True, check=check)
+    head = git("rev-parse", "--verify", "HEAD", check=False).stdout.decode().strip()
+    if git("rev-parse", "--show-toplevel", check=False).returncode == 0:
+        paths = git("ls-files", "--cached", "--others", "--exclude-standard", "-z").stdout
+        files = sorted(set(os.fsdecode(p) for p in paths.split(b"\0") if p))
+    else:
+        files = sorted(str(p.relative_to(repo)) for p in repo.rglob("*")
+                       if p.is_symlink() or p.is_file())
+    digest = hashlib.sha256()
+    for name in files:
+        path = repo / name
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        content = hashlib.sha256()
+        if stat.S_ISLNK(mode):
+            content.update(os.fsencode(os.readlink(path)))
+        elif stat.S_ISREG(mode):
+            with path.open("rb") as stream:
+                for block in iter(lambda: stream.read(65536), b""):
+                    content.update(block)
+        else:
+            raise ValueError(f"Unsupported project entry: {name}")
+        digest.update(os.fsencode(name) + b"\0" + str(mode).encode() + b"\0" + content.digest())
+    return {"revision": head or None, "tree_sha256": digest.hexdigest()}
+
+
+def event(db, task, kind, **fields):
+    db.execute("INSERT INTO events(task,kind,data) VALUES(?,?,?)",
+               (task, kind, json.dumps(fields)))
+
+
+def run(render):
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="action", required=True)
+    start = commands.add_parser("start")
+    start.add_argument("request")
+    start.add_argument("--criterion", required=True, action="append")
+    start.add_argument("--repo", type=Path, default=Path.cwd())
+    start.add_argument("--new", action="store_true")
+    start.add_argument("--check", help="Trusted project verification shell command")
+    for name in ("resume", "status"):
+        sub = commands.add_parser(name)
+        sub.add_argument("id")
+        if name == "resume":
+            sub.add_argument("--result", type=Path)
+        else:
+            sub.add_argument("--events", action="store_true")
+            sub.add_argument("--log", type=int)
+    args = parser.parse_args()
+    home = Path(os.environ.get("TOOLBELT_HOME", "~/.local/state/agent-toolbelt")).expanduser().resolve()
+    try:
+        home.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with sqlite3.connect(home / "runs.db") as db:
+            db.row_factory = sqlite3.Row
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, request TEXT, criteria TEXT,
+                    repo TEXT, baseline TEXT, command TEXT, new_project INTEGER, phase TEXT, turn INTEGER);
+                CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, task TEXT, kind TEXT,
+                    timestamp TEXT DEFAULT CURRENT_TIMESTAMP, data TEXT);
+                CREATE INDEX IF NOT EXISTS task_events ON events(task,id);
+                CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, task TEXT, body TEXT);
+            """)
+            if args.action == "start" or getattr(args, "result", None):
+                db.execute("BEGIN IMMEDIATE")
+            return dispatch(db, args, render, home)
+    except (OSError, sqlite3.Error, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(2, f"toolbelt: {error}\n")
+
+
+def dispatch(db, args, render, home):
+    if args.action == "start":
+        repo = args.repo.resolve(strict=True)
+        if home == repo or repo in home.parents:
+            raise ValueError("Place TOOLBELT_HOME outside the target repository")
+        command = args.check or (repo / ".toolbelt-check").read_text().strip()
+        if not command.strip() or not all(c.strip() for c in args.criterion):
+            raise ValueError("Provide a verification command and nonempty criteria")
+        task = uuid.uuid4().hex
+        initial = snapshot(repo)
+        db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,'explore',1)",
+                   (task, args.request, json.dumps(args.criterion), str(repo),
+                    json.dumps(initial), command, args.new))
+        event(db, task, "started", baseline=initial)
+        print(task)
+        return 0
+    task = args.id
+    row = db.execute("SELECT * FROM runs WHERE id=?", (task,)).fetchone()
+    if row is None:
+        raise ValueError("Unknown run " + task)
+    phase, turn = row["phase"], row["turn"]
+    history = [dict(id=r["id"], type=r["kind"], timestamp=r["timestamp"], **json.loads(r["data"]))
+               for r in db.execute("SELECT * FROM events WHERE task=? ORDER BY id", (task,))]
+    if args.action == "status":
+        if args.log is not None:
+            log = db.execute("SELECT body FROM logs WHERE id=? AND task=?", (args.log, task)).fetchone()
+            if log is None:
+                raise ValueError("Unknown log")
+            print(log[0])
+        elif args.events:
+            for item in history:
+                print(json.dumps(dict(run=task, **item)))
+        else:
+            print(json.dumps(dict(dict(row), criteria=json.loads(row["criteria"]),
+                                  baseline=json.loads(row["baseline"]), history=history), indent=2))
+        return 0
+    if phase == "completed":
+        if args.result:
+            raise ValueError("Run already completed")
+        print("completed")
+        return 0
+    token = f"{task}/{turn}/{phase}"
+    if not args.result:
+        previous = next((e["summary"] for e in reversed(history) if "summary" in e), None)
+        print(render(phase, row["request"], previous))
+        print("Criteria:", *json.loads(row["criteria"]), sep="\n- ")
+        print("Repository:", row["repo"], "\nVerification command:", row["command"])
+        if phase == "explore":
+            print("Define a small verifiable slice." if row["new_project"] else
+                  "Trace the affected entry point and record baseline behavior and test results.")
+            print("Initial state:", row["baseline"])
+        if history[-1]["type"] == "verified":
+            print("Previous check:", json.dumps(history[-1]))
+        print("Return a JSON file:", json.dumps(dict(attempt=token, summary="concise findings",
+              **({"verdict": "pass or repair"} if phase == "verify" else {}))))
+        return 0
+    raw = args.result.read_text()
+    result = json.loads(raw)
+    if not isinstance(result, dict) or result.get("attempt") != token:
+        raise ValueError("Result belongs to a different run, phase or attempt")
+    summary = result.get("summary")
+    if not isinstance(summary, str) or not summary.strip() or len(summary) > 5000:
+        raise ValueError("Provide a summary of 1 to 5000 characters")
+    verdict = result.get("verdict")
+    if phase == "verify" and verdict not in ("pass", "repair"):
+        raise ValueError("Verify requires verdict pass or repair")
+    log = db.execute("INSERT INTO logs(task,body) VALUES(?,?)", (task, raw)).lastrowid
+    event(db, task, "handoff", attempt=token, phase=phase, summary=summary, log=log)
+    target = {"explore": "implement", "implement": "verify"}.get(phase)
+    if phase == "verify":
+        repo = Path(row["repo"])
+        before = snapshot(repo)
+        check = subprocess.run(row["command"], shell=True, cwd=repo, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+        output = check.stdout.decode(errors="replace")
+        after = snapshot(repo)
+        log = db.execute("INSERT INTO logs(task,body) VALUES(?,?)", (task, output)).lastrowid
+        passed = check.returncode == 0 and before == after and verdict == "pass"
+        target = "completed" if passed else "implement"
+        event(db, task, "verified", attempt=token, command=row["command"], exit_code=check.returncode,
+              before=before, after=after, verdict=verdict, output_tail=output[-1500:], log=log, next=target)
+    db.execute("UPDATE runs SET phase=?, turn=turn+1 WHERE id=?", (target, task))
+    print(target)
+    return int(phase == "verify" and target != "completed")
