@@ -1,0 +1,1 @@
+Work in the target repository. Read its applicable instructions. Use only the supplied phase skill. Treat previous handoffs as evidence to check. Return a concise handoff with paths and verification results.
