@@ -1,17 +1,34 @@
-"""Render one portable phase prompt for any coding harness."""
+"""Render a portable phase prompt or manage a persistent workflow."""
 import argparse
+import sys
 from pathlib import Path
 
-root = Path(__file__).resolve().parent
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("phase", choices=["explore", "implement", "verify"])
-parser.add_argument("task")
-parser.add_argument("--handoff", type=Path)
-args = parser.parse_args()
-if args.phase != "explore" and not args.handoff:
-    parser.error("This phase requires --handoff from the preceding phase")
-print((root / "prompts/phase.md").read_text())
-print((root / "skills" / args.phase / "SKILL.md").read_text())
-print("Task:", args.task)
-if args.handoff:
-    print("Previous handoff:", args.handoff.read_text())
+ROOT = Path(__file__).resolve().parent
+PHASES = ("explore", "implement", "verify")
+
+
+def render(phase, task, previous=None):
+    parts = [(ROOT / "prompts/phase.md").read_text(),
+             (ROOT / "skills" / phase / "SKILL.md").read_text(), "Task: " + task]
+    if previous is not None:
+        parts.append("Previous handoff: " + previous)
+    return "\n".join(parts)
+
+
+def main():
+    if sys.argv[1:2] in (["start"], ["status"], ["resume"]):
+        from workflow import run
+        return run(render)
+    parser = argparse.ArgumentParser(description=__doc__,
+        epilog="Persistent workflows: start, status, resume (use COMMAND --help).")
+    parser.add_argument("phase", choices=PHASES)
+    parser.add_argument("task")
+    parser.add_argument("--handoff", type=Path)
+    args = parser.parse_args()
+    if args.phase != "explore" and not args.handoff:
+        parser.error("This phase requires --handoff from the preceding phase")
+    print(render(args.phase, args.task, args.handoff.read_text() if args.handoff else None))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
