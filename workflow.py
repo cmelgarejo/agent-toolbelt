@@ -84,6 +84,57 @@ def run(render):
         parser.exit(2, f"toolbelt: {error}\n")
 
 
+# Versioned handoff fields. Legacy results can omit schema_version.
+HANDOFF_FIELDS = {
+    "explore": {"relevant_paths": ["repo-relative path"],
+                "baseline": "Observed starting behavior and checks",
+                "next_action": "Recommended change and verification"},
+    "implement": {"changed_paths": ["repo-relative path"],
+                  "checks": ["Command and observed result"],
+                  "open_issues": ["Remaining issue, if any"]},
+    "verify": {"verdict": "pass or repair",
+               "findings": ["Evidence against the acceptance criteria"]},
+}
+
+
+def handoff_details(result, phase):
+    fields = HANDOFF_FIELDS[phase]
+    if "schema_version" not in result:
+        if (fields.keys() - {"verdict"}) & result.keys():
+            raise ValueError("Structured handoffs require schema_version 1")
+        return {}
+    version = result["schema_version"]
+    if type(version) is not int or version != 1:
+        raise ValueError("Unsupported schema_version; expected 1")
+    unknown = result.keys() - fields.keys() - {"schema_version", "attempt", "summary", "transcript"}
+    if unknown:
+        raise ValueError("Unexpected handoff fields: " + ", ".join(sorted(unknown)))
+    details = {}
+    if "transcript" in result and not isinstance(result["transcript"], str):
+        raise ValueError("transcript must be a string")
+    for name, example in fields.items():
+        value = result.get(name)
+        if isinstance(example, list):
+            valid = isinstance(value, list) and len(value) <= 20 and all(
+                isinstance(item, str) and item.strip() and len(item) <= 300 for item in value
+            )
+        else:
+            valid = isinstance(value, str) and bool(value.strip()) and len(value) <= 1000
+        if not valid:
+            raise ValueError(f"Invalid {phase} handoff field: {name}")
+        details[name] = value
+    return {"schema_version": version, **details}
+
+
+def handoff_context(history):
+    latest = {}
+    for entry in history:
+        if entry["type"] == "handoff":
+            latest[entry["phase"]] = entry
+    return [{key: entry[key] for key in ("phase", "summary", "details", "log") if key in entry}
+            for entry in (latest[phase] for phase in HANDOFF_FIELDS if phase in latest)]
+
+
 def dispatch(db, args, render, home):
     if args.action == "start":
         repo = args.repo.resolve(strict=True)
@@ -127,8 +178,10 @@ def dispatch(db, args, render, home):
         return 0
     token = f"{task}/{turn}/{phase}"
     if not args.result:
-        previous = next((e["summary"] for e in reversed(history) if "summary" in e), None)
-        print(render(phase, row["request"], previous))
+        print(render(phase, row["request"]))
+        context = handoff_context(history)
+        if context:
+            print("Previous phase evidence (JSON):", json.dumps(context))
         print("Criteria:", *json.loads(row["criteria"]), sep="\n- ")
         print("Repository:", row["repo"], "\nVerification command:", row["command"])
         if phase == "explore":
@@ -137,8 +190,10 @@ def dispatch(db, args, render, home):
             print("Initial state:", row["baseline"])
         if history[-1]["type"] == "verified":
             print("Previous check:", json.dumps(history[-1]))
-        print("Return a JSON file:", json.dumps(dict(attempt=token, summary="concise findings",
-              **({"verdict": "pass or repair"} if phase == "verify" else {}))))
+        print("Return one JSON object without Markdown. Replace examples with evidence. "
+              "Use empty arrays where there are no entries.")
+        print("Return a JSON file:", json.dumps(dict(schema_version=1, attempt=token,
+              summary="concise findings", **HANDOFF_FIELDS[phase])))
         return 0
     raw = args.result.read_text()
     result = json.loads(raw)
@@ -147,11 +202,13 @@ def dispatch(db, args, render, home):
     summary = result.get("summary")
     if not isinstance(summary, str) or not summary.strip() or len(summary) > 5000:
         raise ValueError("Provide a summary of 1 to 5000 characters")
+    details = handoff_details(result, phase)
     verdict = result.get("verdict")
     if phase == "verify" and verdict not in ("pass", "repair"):
         raise ValueError("Verify requires verdict pass or repair")
     log = db.execute("INSERT INTO logs(task,body) VALUES(?,?)", (task, raw)).lastrowid
-    event(db, task, "handoff", attempt=token, phase=phase, summary=summary, log=log)
+    event(db, task, "handoff", attempt=token, phase=phase, summary=summary, log=log,
+          **({"details": details} if details else {}))
     target = {"explore": "implement", "implement": "verify"}.get(phase)
     if phase == "verify":
         repo = Path(row["repo"])
