@@ -64,7 +64,7 @@ def run(render):
         if name == "resume":
             inputs = sub.add_mutually_exclusive_group()
             inputs.add_argument("--result", type=Path)
-            inputs.add_argument("--harness", choices=("codex", "pi"),
+            inputs.add_argument("--harness", choices=("codex", "pi", "claude", "opencode", "gemini", "grok"),
                                 help="Run one phase and submit its structured handoff")
         else:
             sub.add_argument("--events", action="store_true")
@@ -149,8 +149,16 @@ def launch_harness(name, prompt, repo, phase):
             sandbox = "workspace-write" if phase == "implement" else "read-only"
             command = ["codex", "exec", "--sandbox", sandbox,
                        "--output-last-message", str(output), "-"]
-        else:
+        elif name == "pi":
             command = ["pi", "--print"]
+        else:
+            command = {
+                "claude": ["claude", "-p", "--output-format", "text", prompt],
+                "opencode": ["opencode", "run", prompt],
+                "gemini": ["gemini", "--output-format", "text", "-p", prompt],
+                "grok": ["grok", "-p", prompt],
+            }[name]
+            prompt = ""
         process = subprocess.run(command, cwd=repo, input=prompt, text=True,
                                  stdout=subprocess.PIPE, check=False)
         if process.returncode != 0:
