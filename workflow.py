@@ -1,5 +1,8 @@
 """Durable manual handoffs and an independent command gate."""
 import argparse
+from contextlib import redirect_stdout
+import io
+import tempfile
 import hashlib
 import json
 import os
@@ -59,7 +62,10 @@ def run(render):
         sub = commands.add_parser(name)
         sub.add_argument("id")
         if name == "resume":
-            sub.add_argument("--result", type=Path)
+            inputs = sub.add_mutually_exclusive_group()
+            inputs.add_argument("--result", type=Path)
+            inputs.add_argument("--harness", choices=("codex", "pi"),
+                                help="Run one phase and submit its structured handoff")
         else:
             sub.add_argument("--events", action="store_true")
             sub.add_argument("--log", type=int)
@@ -135,7 +141,28 @@ def handoff_context(history):
             for entry in (latest[phase] for phase in HANDOFF_FIELDS if phase in latest)]
 
 
-def dispatch(db, args, render, home):
+def launch_harness(name, prompt, repo, phase):
+    """Capture only the harness's final answer; keep diagnostics on stderr."""
+    with tempfile.TemporaryDirectory(prefix="toolbelt-") as directory:
+        output = Path(directory) / "handoff.json"
+        if name == "codex":
+            sandbox = "workspace-write" if phase == "implement" else "read-only"
+            command = ["codex", "exec", "--sandbox", sandbox,
+                       "--output-last-message", str(output), "-"]
+        else:
+            command = ["pi", "--print"]
+        process = subprocess.run(command, cwd=repo, input=prompt, text=True,
+                                 stdout=subprocess.PIPE, check=False)
+        if process.returncode != 0:
+            raise ValueError(f"{name} exited with code {process.returncode}")
+        answer = output.read_text(encoding="utf-8") if name == "codex" else process.stdout
+        lines = answer.strip().splitlines()
+        if len(lines) >= 3 and lines[0] in ("```json", "```") and lines[-1] == "```":
+            answer = "\n".join(lines[1:-1])
+        return answer
+
+
+def dispatch(db, args, render, home, raw=None):
     if args.action == "start":
         repo = args.repo.resolve(strict=True)
         if home == repo or repo in home.parents:
@@ -172,12 +199,23 @@ def dispatch(db, args, render, home):
                                   baseline=json.loads(row["baseline"]), history=history), indent=2))
         return 0
     if phase == "completed":
-        if args.result:
+        if args.result or args.harness or raw is not None:
             raise ValueError("Run already completed")
         print("completed")
         return 0
     token = f"{task}/{turn}/{phase}"
-    if not args.result:
+    if args.harness and raw is None:
+        prompt = io.StringIO()
+        manual = argparse.Namespace(**vars(args))
+        manual.harness = None
+        with redirect_stdout(prompt):
+            dispatch(db, manual, render, home)
+        action = ("Apply the requested change in the checkout." if phase == "implement" else
+                  "Inspect the checkout without editing files.")
+        answer = launch_harness(args.harness, prompt.getvalue() + action + "\n", row["repo"], phase)
+        db.execute("BEGIN IMMEDIATE")
+        return dispatch(db, args, render, home, raw=answer)
+    if raw is None and not args.result:
         print(render(phase, row["request"]))
         context = handoff_context(history)
         if context:
@@ -195,7 +233,8 @@ def dispatch(db, args, render, home):
         print("Return a JSON file:", json.dumps(dict(schema_version=1, attempt=token,
               summary="concise findings", **HANDOFF_FIELDS[phase])))
         return 0
-    raw = args.result.read_text()
+    if raw is None:
+        raw = args.result.read_text(encoding="utf-8")
     result = json.loads(raw)
     if not isinstance(result, dict) or result.get("attempt") != token:
         raise ValueError("Result belongs to a different run, phase or attempt")
@@ -203,6 +242,8 @@ def dispatch(db, args, render, home):
     if not isinstance(summary, str) or not summary.strip() or len(summary) > 5000:
         raise ValueError("Provide a summary of 1 to 5000 characters")
     details = handoff_details(result, phase)
+    if args.harness and not details:
+        raise ValueError(f"{args.harness} must return a versioned handoff")
     verdict = result.get("verdict")
     if phase == "verify" and verdict not in ("pass", "repair"):
         raise ValueError("Verify requires verdict pass or repair")
