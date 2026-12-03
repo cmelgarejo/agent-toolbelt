@@ -64,7 +64,7 @@ def run(render):
         if name == "resume":
             inputs = sub.add_mutually_exclusive_group()
             inputs.add_argument("--result", type=Path)
-            inputs.add_argument("--harness", choices=("codex", "pi", "claude", "opencode", "gemini", "grok"),
+            inputs.add_argument("--harness", choices=("codex", "pi", "claude", "opencode", "gemini", "agy", "grok"),
                                 help="Run one phase and submit its structured handoff")
         else:
             sub.add_argument("--events", action="store_true")
