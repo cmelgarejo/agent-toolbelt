@@ -2,6 +2,67 @@
 
 Portable skills and phase prompts for software development. Run each phase from the target checkout using any harness. Requires Python 3.11+ and Git.
 
+## Run the software development lifecycle
+
+From the target checkout, run:
+
+```sh
+atb sdlc "Add a health endpoint for the worker" --check 'python3 -m unittest'
+```
+
+Toolbelt plans the change, implements it, runs the configured test command, asks a reviewer to check the result, and generates documentation. It prints a run ID when it starts. The document is Markdown in the final handoff, which you can read using the log ID in `atb status <run-id> --events` and `atb status <run-id> --log <log-id>`. Commit and publish the changes explicitly when you're ready.
+
+Use `atb resume <run-id>` to continue a recipe from its pending phase. Use `atb resume <run-id> --prompt` to print an agent phase for manual execution. To reuse a plan from the same checkout, pass its run ID to the next recipe:
+
+```sh
+atb workflow plan "Add a health endpoint for the worker"
+atb workflow build-test --from <plan-run-id> --check 'python3 -m unittest'
+```
+
+### Choose a workflow
+
+Run `atb workflow --list` to see the built-in and project-defined names. The starter set is inspired by [Super Simple Software Factory](https://github.com/disler/super-simple-software-factory#the-twelve-starter-workflows).
+
+| Workflow | Phases |
+|---|---|
+| `prompt` | One agent answers a request |
+| `scout` | Explore the checkout |
+| `plan` | Produce a plan |
+| `build` | Implement |
+| `quality` | Run configured lint, typecheck, and build commands |
+| `plan-build` | Plan, implement |
+| `build-test` | Implement, test |
+| `build-review` | Implement, review |
+| `plan-build-test` | Plan, implement, test |
+| `plan-build-test-quality` | Plan, implement, test, quality |
+| `document` | Document the change |
+| `sdlc` | Plan, implement, test, review, document |
+
+### Configure project phases and checks
+
+Add these tables to the target project's `atb.toml`. If you want to keep the bundled skills, copy the bundled file before adding the tables.
+
+```toml
+[harnesses]
+plan = "agy"
+implement = "opencode"
+review = "pi"
+document = "pi"
+
+[checks]
+test = "python3 -m unittest"
+lint = "ruff check ."
+
+[workflows]
+backend = ["explore", "plan", "implement", "test", "quality", "review"]
+```
+
+Use `atb workflow backend "Describe the change"` to run the custom recipe. Agent phases default to Codex. CLI phase flags such as `--implement codex` take precedence over `[harnesses]` and `.toolbelt-harnesses.json`. `atb run <run-id> --implement codex` can override the implementation harness on a resumed run.
+
+The recipe and command choices are saved with the run. Test commands come from `--check`, `[checks].test`, or `.toolbelt-check`, in that order. A quality phase runs the configured `lint`, `typecheck`, and `build` checks and requires at least one of them. Each command gets its own exit code, log, and before-and-after fingerprints. Use commands you trust. Direct generated artifacts outside the checkout or ignore them in Git so the checks preserve the working tree fingerprint.
+
+When a check fails or a reviewer requests repairs, a recipe with an earlier implementation phase returns there with the recorded evidence. The default is one automatic repair per invocation. Use `--repairs 0` when starting the recipe to stop at the first rejection. A failure to launch an agent or validate its handoff leaves the phase pending.
+
 ## Render a standalone prompt
 
 ```sh

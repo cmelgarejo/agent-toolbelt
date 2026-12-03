@@ -109,6 +109,8 @@ if name == "opencode" and mode == "interrupt":
     time.sleep(60)
 if name == "pi" and phase == "implement" and mode == "recover":
     assert Path("answer").read_text() == "partial"
+if mode == "linked" and phase == "implement":
+    assert "agy handled plan" in prompt
 if name == "opencode" and mode == "exit":
     sys.exit(7)
 if name == "opencode" and mode == "invalid":
@@ -116,8 +118,10 @@ if name == "opencode" and mode == "invalid":
 elif phase == "implement":
     Path("answer").write_text("wrong\\n" if mode == "reject" else "ready\\n")
     result["changed_paths"] = ["answer"]
-elif phase == "verify":
-    result["verdict"] = "pass"
+elif phase in ("review", "verify"):
+    result["verdict"] = "repair" if mode == "review-reject" else "pass"
+elif phase == "document":
+    result["markdown"] = "# Changed answer"
 result["summary"] = f"{name} handled {phase}"
 answer = json.dumps(result)
 if name == "agy":
@@ -271,6 +275,67 @@ print(answer)
         self.assertIn("Cannot read skill 'pstack'", self.stderr)
         self.assertEqual([e["type"] for e in self.events()], ["started"])
         self.assertEqual(json.loads(self.cli("status", self.run_id))["phase"], "explore")
+
+
+    def test_sdlc_executes_separate_test_review_and_document_phases(self):
+        self.prepare_automated_run()
+        self.assertEqual(self.cli("sdlc", "Write answer", "--check", self.check,
+                                  "--plan", "agy", "--implement", "opencode",
+                                  "--review", "pi", "--document", "pi").splitlines(),
+                         ["implement", "test", "review", "document", "completed"])
+        self.run_id = self.stderr.splitlines()[0].removeprefix("Run ")
+        events = self.events()
+        self.assertEqual([e["phase"] for e in events if e["type"] == "handoff"],
+                         ["plan", "implement", "review", "document"])
+        check = next(e for e in events if e["type"] == "checked")
+        self.assertEqual((check["check"], check["exit_code"], check["passed"]), ("test", 0, True))
+        self.assertEqual(check["before"], check["after"])
+        doc = next(e for e in events if e.get("phase") == "document" and e["type"] == "handoff")
+        self.assertEqual(json.loads(self.cli("status", self.run_id, "--log", str(doc["log"])))["markdown"],
+                         "# Changed answer")
+
+    def test_build_test_reuses_plan_and_resume_keeps_saved_recipe(self):
+        self.prepare_automated_run()
+        self.assertEqual(self.cli("workflow", "plan", "Write answer", "--plan", "agy"), "completed")
+        plan_id = self.stderr.splitlines()[0].removeprefix("Run ")
+        config = self.repo / "atb.toml"
+        config.write_text('[workflows]\nbuild-test = ["implement", "test"]\n'
+                          '[harnesses]\nimplement = "opencode"\n')
+        self.mode.write_text("exit")
+        self.cli("workflow", "build-test", "--from", plan_id, "--check", self.check, code=2)
+        self.run_id = self.stderr.splitlines()[0].removeprefix("Run ")
+        config.write_text('[workflows]\nbuild-test = ["document"]\n'
+                          '[harnesses]\nimplement = "opencode"\n')
+        self.mode.write_text("linked")
+        self.assertEqual(self.cli("resume", self.run_id).splitlines(), ["test", "completed"])
+        start = self.events()[0]
+        self.assertEqual(start["source"], plan_id)
+        self.assertEqual(start["recipe"]["phases"], ["implement", "test"])
+
+    def test_review_repairs_are_bounded(self):
+        self.prepare_automated_run()
+        self.mode.write_text("review-reject")
+        self.cli("workflow", "build-review", "Write answer", "--implement", "opencode",
+                 "--review", "pi", "--repairs", "1", code=1)
+        self.run_id = self.stderr.splitlines()[0].removeprefix("Run ")
+        events = self.events()
+        self.assertEqual([e["phase"] for e in events if e["type"] == "handoff"],
+                         ["implement", "review", "implement", "review"])
+        self.assertEqual(events[-1]["outcome"], "verification_rejected")
+        self.mode.write_text("normal")
+        self.assertEqual(self.cli("resume", self.run_id).splitlines(), ["review", "completed"])
+
+    def test_quality_runs_named_checks_without_an_agent(self):
+        (self.repo / "atb.toml").write_text('[checks]\nlint = "true"\ntypecheck = "false"\nbuild = "true"\n')
+        self.cli("workflow", "quality", "Check the repository", code=1)
+        self.run_id = self.stderr.splitlines()[0].removeprefix("Run ")
+        events = self.events()
+        self.assertEqual([(e["check"], e["exit_code"]) for e in events if e["type"] == "checked"],
+                         [("lint", 0), ("typecheck", 1), ("build", 0)])
+        self.assertFalse(any(e["type"] == "attempt_started" for e in events))
+        status = json.loads(self.cli("status", self.run_id))
+        self.assertEqual(status["phase"], "quality")
+        self.assertIn("quality checks failed", status["stop_reason"])
 
 
 @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
