@@ -73,3 +73,34 @@ class WorkflowTest(unittest.TestCase):
         for phase in ("implement", "verify"):
             self.assertIn(self.file.read_text(), self.cli(phase, "Hello", "--handoff", self.file))
             self.cli(phase, "Hello", code=2)
+
+
+class OpenCodeOutputTest(unittest.TestCase):
+    def test_final_text_after_tool_progress(self):
+        from unittest.mock import patch
+        from workflow import launch_harness
+
+        events = [
+            {"type": "step_start"},
+            {"type": "text", "part": {"text": "Checking the README"}},
+            {"type": "tool_use", "part": {"text": "Tool output"}},
+            {"type": "step_finish"},
+            {"type": "step_start"},
+            {"type": "text", "part": {"text": '{"schema_version":'}},
+            {"type": "text", "part": {"text": '1}' }},
+        ]
+        stdout = "\n".join(map(json.dumps, events))
+        completed = subprocess.CompletedProcess([], 0, stdout)
+        with patch("workflow.subprocess.run", return_value=completed) as run:
+            self.assertEqual(json.loads(launch_harness("opencode", "prompt", ".", "implement")),
+                             {"schema_version": 1})
+        self.assertEqual(run.call_args.args[0], ["opencode", "run", "--format", "json", "prompt"])
+
+    def test_missing_or_malformed_output(self):
+        from workflow import opencode_answer
+
+        for stdout, message in (("", "no final assistant text"),
+                                ('{"type":"step_start"}', "no final assistant text"),
+                                ("not an event", "invalid JSONL event at line 1")):
+            with self.subTest(stdout=stdout), self.assertRaisesRegex(ValueError, message):
+                opencode_answer(stdout)
