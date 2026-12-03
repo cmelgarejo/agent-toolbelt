@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ class WorkflowTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.repo = self.root / "project"
         self.repo.mkdir()
+        (self.repo / "atb.toml").touch()
         self.file = self.root / "handoff.json"
         self.env = dict(os.environ, TOOLBELT_HOME=str(self.root / "state"),
                         PYTHONDONTWRITEBYTECODE="1")
@@ -94,6 +96,12 @@ prompt = sys.stdin.read() if name == "pi" else sys.argv[3 if name == "agy" else 
 result = json.loads(prompt.split("Return a JSON file: ", 1)[1].splitlines()[0])
 phase = result["attempt"].rsplit("/", 1)[-1]
 mode = Path(sys.argv[0]).with_name("mode").read_text()
+if mode == "skills":
+    if phase == "implement":
+        assert prompt.index("UX skill instructions") < prompt.index("Concise skill instructions")
+    else:
+        assert "UX skill instructions" not in prompt
+        assert "Concise skill instructions" not in prompt
 if name == "opencode" and mode == "interrupt":
     import time
     Path("answer").write_text("partial")
@@ -219,6 +227,85 @@ print(answer)
         started = {e["invocation"] for e in events if e["type"] == "attempt_started"}
         finished = {e["invocation"] for e in events if e["type"] == "attempt_finished"}
         self.assertEqual(started, finished)
+
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
+    def test_phase_skills_in_manual_and_automated_prompts(self):
+        self.prepare_automated_run()
+        ux = self.repo / "UX.md"
+        ux.write_text("UX skill instructions")
+        concise = self.root / "concise.md"
+        concise.write_text("Concise skill instructions")
+        (self.repo / "atb.toml").write_text(
+            '[skills]\nimpeccable = "UX.md"\n'
+            f'caveman = {json.dumps(str(concise))}\n'
+            '[phase_skills]\nimplement = ["impeccable", "caveman"]\n'
+        )
+        self.assertNotIn("UX skill instructions", self.cli("resume", self.run_id))
+        self.mode.write_text("skills")
+        self.cli("resume", self.run_id, "--harness", "agy")
+        prompt = self.cli("resume", self.run_id)
+        self.assertLess(prompt.index("UX skill instructions"), prompt.index("Concise skill instructions"))
+        self.automate()
+        starts = [e for e in self.events() if e["type"] == "attempt_started"]
+        self.assertEqual([e["skills"] for e in starts], [
+            [],
+            [dict(name="impeccable", path=str(ux.resolve()),
+                  sha256=hashlib.sha256(ux.read_bytes()).hexdigest()),
+             dict(name="caveman", path=str(concise.resolve()),
+                  sha256=hashlib.sha256(concise.read_bytes()).hexdigest())],
+            [],
+        ])
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
+    def test_invalid_skill_configuration_leaves_phase_pending(self):
+        self.prepare_automated_run()
+        config = self.repo / "atb.toml"
+        config.write_text('[phase_skills]\nexplore = ["missing"]\n')
+        self.automate(code=2)
+        self.assertIn("declared skills", self.stderr)
+        config.write_text(
+            '[skills]\npstack = "missing.md"\n[phase_skills]\nexplore = ["pstack"]\n'
+        )
+        self.automate(code=2)
+        self.assertIn("Cannot read skill 'pstack'", self.stderr)
+        self.assertEqual([e["type"] for e in self.events()], ["started"])
+        self.assertEqual(json.loads(self.cli("status", self.run_id))["phase"], "explore")
+
+
+@unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
+class OnlineSkillTest(unittest.TestCase):
+    def test_defaults_overrides_and_disabling(self):
+        from unittest.mock import patch
+        from skill_config import load_phase_skills
+
+        phases = ("explore", "implement", "verify")
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "atb.toml"
+            with patch("skill_config.read_remote", return_value=b"# A skill") as download:
+                self.assertEqual(
+                    [skill.name for skill in load_phase_skills(directory, "explore", phases)], ["pstack"]
+                )
+                skills = load_phase_skills(directory, "implement", phases)
+                self.assertEqual([skill.name for skill in skills], ["impeccable", "caveman"])
+                self.assertTrue(all(skill.source.startswith("https://") for skill in skills))
+                config.touch()
+                download.reset_mock()
+                self.assertEqual(load_phase_skills(directory, "implement", phases), [])
+                download.assert_not_called()
+                config.write_text('[skills]\nimpeccable = false\n'
+                                  'caveman = "https://example.org/skills/SKILL.md"\n'
+                                  '[phase_skills]\nimplement = ["impeccable", "caveman"]\n')
+                skills = load_phase_skills(directory, "implement", phases)
+                self.assertEqual([skill.name for skill in skills], ["caveman"])
+                download.assert_called_with("https://example.org/skills/SKILL.md")
+                self.assertEqual(skills[0].sha256, hashlib.sha256(b"# A skill").hexdigest())
+
+    def test_plain_http_is_rejected(self):
+        from skill_config import read_remote
+
+        with self.assertRaisesRegex(ValueError, "must use HTTPS"):
+            read_remote("http://example.org/SKILL.md")
 
 
 class OpenCodeOutputTest(unittest.TestCase):
