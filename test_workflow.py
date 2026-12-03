@@ -2,9 +2,11 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -92,6 +94,13 @@ prompt = sys.stdin.read() if name == "pi" else sys.argv[3 if name == "agy" else 
 result = json.loads(prompt.split("Return a JSON file: ", 1)[1].splitlines()[0])
 phase = result["attempt"].rsplit("/", 1)[-1]
 mode = Path(sys.argv[0]).with_name("mode").read_text()
+if name == "opencode" and mode == "interrupt":
+    import time
+    Path("answer").write_text("partial")
+    Path(sys.argv[0]).with_name("ready").touch()
+    time.sleep(60)
+if name == "pi" and phase == "implement" and mode == "recover":
+    assert Path("answer").read_text() == "partial"
 if name == "opencode" and mode == "exit":
     sys.exit(7)
 if name == "opencode" and mode == "invalid":
@@ -135,8 +144,10 @@ print(answer)
         events = self.events()
         self.assertEqual([e["summary"] for e in events if e["type"] == "handoff"],
                          ["agy handled explore", "opencode handled implement", "pi handled verify"])
-        self.assertEqual(events[-1]["exit_code"], 0)
-        self.assertEqual(events[-1]["before"], events[-1]["after"])
+        verified = next(e for e in events if e["type"] == "verified")
+        self.assertEqual(verified["exit_code"], 0)
+        self.assertEqual(verified["before"], verified["after"])
+        self.assertEqual(events[-1]["outcome"], "accepted")
         self.assertEqual(self.automate(), "completed")
         self.assertEqual(self.events(), events)
 
@@ -147,8 +158,13 @@ print(answer)
             self.mode.write_text(mode)
             self.automate(code=2)
             self.assertIn(f"implement (opencode): {diagnostic}", self.stderr)
-            self.assertEqual([e["type"] for e in self.events()], ["started", "handoff"])
-            self.assertEqual(json.loads(self.cli("status", self.run_id))["phase"], "implement")
+            self.assertEqual([e["phase"] for e in self.events() if e["type"] == "handoff"],
+                             ["explore"])
+            status = json.loads(self.cli("status", self.run_id))
+            self.assertEqual(status["phase"], "implement")
+            self.assertEqual(status["last_attempt"]["outcome"], "failed")
+            self.assertEqual(status["last_attempt"]["harness"], "opencode")
+            self.assertEqual(status["stop_reason"], diagnostic)
         self.assertEqual(self.automate(implement="pi").splitlines(), ["verify", "completed"])
         self.assertEqual([e["summary"] for e in self.events() if e["type"] == "handoff"],
                          ["agy handled explore", "pi handled implement", "pi handled verify"])
@@ -158,14 +174,51 @@ print(answer)
         self.mode.write_text("reject")
         self.assertEqual(self.automate(code=1).splitlines(), ["implement", "verify", "implement"])
         self.assertIn("verification failed", self.stderr)
-        failed = self.events()[-1]
+        failed = next(e for e in self.events() if e["type"] == "verified")
         self.assertEqual((failed["exit_code"], failed["next"]), (1, "implement"))
         self.mode.write_text("normal")
         self.assertEqual(self.automate().splitlines(), ["verify", "completed"])
         events = self.events()
         self.assertEqual([e["phase"] for e in events if e["type"] == "handoff"],
                          ["explore", "implement", "verify", "implement", "verify"])
-        self.assertEqual(events[-1]["next"], "completed")
+        self.assertEqual([e["next"] for e in events if e["type"] == "verified"],
+                         ["implement", "completed"])
+
+    def test_project_profile_and_override_after_interrupt(self):
+        self.prepare_automated_run()
+        profile = self.repo / ".toolbelt-harnesses.json"
+        profile.write_text(json.dumps(dict(explore="agy", implement="opencode", verify="pi")))
+        self.mode.write_text("interrupt")
+        ready = self.mode.with_name("ready")
+        with subprocess.Popen([sys.executable, CLI, "run", self.run_id], cwd=self.repo,
+                              env=self.env, start_new_session=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+            try:
+                deadline = time.monotonic() + 5
+                while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists(), "implementation harness did not start")
+                running = json.loads(self.cli("status", self.run_id))
+                self.assertEqual(running["last_attempt"]["type"], "attempt_started")
+                os.killpg(process.pid, signal.SIGINT)
+                _, stderr = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 130, stderr)
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+        status = json.loads(self.cli("status", self.run_id))
+        self.assertEqual(status["phase"], "implement")
+        self.assertEqual(status["stop_reason"], "Interrupted by user")
+        self.assertEqual(status["last_attempt"]["outcome"], "interrupted")
+        self.mode.write_text("recover")
+        self.assertEqual(self.cli("run", self.run_id, "--implement", "pi").splitlines(),
+                         ["verify", "completed"])
+        events = self.events()
+        self.assertEqual([e["phase"] for e in events if e["type"] == "handoff"],
+                         ["explore", "implement", "verify"])
+        started = {e["invocation"] for e in events if e["type"] == "attempt_started"}
+        finished = {e["invocation"] for e in events if e["type"] == "attempt_finished"}
+        self.assertEqual(started, finished)
 
 
 class OpenCodeOutputTest(unittest.TestCase):

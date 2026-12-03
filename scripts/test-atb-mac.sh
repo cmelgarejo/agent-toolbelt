@@ -81,7 +81,7 @@ for file in map(Path, sys.argv[1:]):
     events = [json.loads(line) for line in file.read_text().splitlines()]
     phases = [event["phase"] for event in events if event["type"] == "handoff"]
     assert phases == ["explore", "implement", "verify"], (file, phases)
-    final = events[-1]
+    final = [event for event in events if event["type"] == "verified"][-1]
     assert final["type"] == "verified" and final["next"] == "completed", final
     assert final["exit_code"] == 0 and final["verdict"] == "pass", final
     assert final["before"] == final["after"], final

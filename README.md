@@ -31,6 +31,18 @@ atb status "$run" --events
 
 Install and authenticate each selected harness before running it. A harness failure or invalid handoff exits 2 and leaves that phase pending. If the verification gate fails, the command exits 1 and sends the run back to implementation. Invoke `atb run` again with the same ID to continue. You can change the harness for the pending phase. Completed runs exit successfully without launching a harness.
 
+Save the default harnesses in `.toolbelt-harnesses.json` at the root of the target checkout.
+
+```json
+{"explore": "agy", "implement": "opencode", "verify": "pi"}
+```
+
+Run `atb run "$run"` to use the profile. Explicit flags override the profile for that invocation, so `atb run "$run" --implement codex` uses Codex for implementation. Each phase needs a harness when the run reaches it.
+
+Check `atb status "$run"` for the current phase, the latest automated attempt and any recorded reason the run stopped. The event stream includes `attempt_started` and `attempt_finished` records linked by `invocation`. The `attempt` field identifies the handoff slot, which stays the same across retries of a pending phase.
+
+Press Ctrl-C to interrupt a foreground run. Toolbelt records the interruption and preserves partial checkout changes for the next attempt. An abrupt termination can leave a start event without an outcome. Confirm that the previous harness has stopped before retrying.
+
 ### Run one phase at a time
 
 Use `atb resume "$run" --harness agy` to run the pending phase with a single harness, or render the prompt for a manual handoff.
