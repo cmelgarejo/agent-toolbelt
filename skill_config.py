@@ -42,24 +42,25 @@ class PhaseSkill(NamedTuple):
     text: str
 
 
-def load_phase_skills(repo, phase, phases):
-    repo = Path(repo)
-    config_path = repo / "atb.toml"
+def read_config(path):
     try:
-        config_file = config_path.open("rb")
+        import tomllib
+    except ImportError as error:
+        raise ValueError("Reading atb.toml requires Python 3.11 or later") from error
+    try:
+        with path.open("rb") as config_file:
+            return tomllib.load(config_file)
+    except ValueError as error:
+        raise ValueError(f"{path}: {error}") from error
+
+
+def load_phase_skills(repo, phase, phases):
+    config_path = Path(repo) / "atb.toml"
+    try:
+        config = read_config(config_path)
     except FileNotFoundError:
         config_path = DEFAULT_CONFIG
-        config_file = config_path.open("rb")
-
-    with config_file:
-        try:
-            import tomllib
-        except ImportError as error:
-            raise ValueError("Reading atb.toml requires Python 3.11 or later") from error
-        try:
-            config = tomllib.load(config_file)
-        except ValueError as error:
-            raise ValueError(f"{config_path}: {error}") from error
+        config = read_config(config_path)
 
     sources = config.get("skills", {})
     selections = config.get("phase_skills", {})

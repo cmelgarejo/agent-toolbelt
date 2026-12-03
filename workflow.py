@@ -13,7 +13,8 @@ import sys
 import uuid
 from pathlib import Path
 
-from skill_config import load_phase_skills
+from recipes import AGENT_PHASES, COMMAND_PHASES, QUALITY_CHECKS, RECIPES, resolve_recipe
+from skill_config import load_phase_skills, read_config
 
 
 HARNESSES = ("codex", "pi", "claude", "opencode", "gemini", "agy", "grok")
@@ -68,6 +69,7 @@ def run(render):
         sub.add_argument("id")
         if name == "resume":
             inputs = sub.add_mutually_exclusive_group()
+            inputs.add_argument("--prompt", action="store_true", help="Print the pending agent prompt")
             inputs.add_argument("--result", type=Path)
             inputs.add_argument("--harness", choices=HARNESSES,
                                 help="Run one phase and submit its structured handoff")
@@ -78,7 +80,36 @@ def run(render):
     auto.add_argument("id")
     for phase in HANDOFF_FIELDS:
         auto.add_argument(f"--{phase}", choices=HARNESSES)
+    workflow = commands.add_parser("workflow", help="Start a named software workflow")
+    workflow.add_argument("name", nargs="?")
+    workflow.add_argument("--list", action="store_true", help="List available workflows")
+    sdlc = commands.add_parser("sdlc", help="Plan, build, test, review, and document a software change")
+    for recipe in (workflow, sdlc):
+        recipe.add_argument("request", nargs="?")
+        recipe.add_argument("--from", dest="source", metavar="RUN", help="Reuse an accepted plan")
+        recipe.add_argument("--repo", type=Path)
+        recipe.add_argument("--criterion", action="append", default=[])
+        recipe.add_argument("--check", help="Trusted test command for this run")
+        recipe.add_argument("--repairs", type=int, default=1, help="Automatic repairs per invocation")
+        for phase in HANDOFF_FIELDS:
+            recipe.add_argument(f"--{phase}", choices=HARNESSES)
     args = parser.parse_args()
+    if args.action == "workflow" and args.list:
+        try:
+            config = read_config((args.repo or Path.cwd()) / "atb.toml")
+        except FileNotFoundError:
+            config = {}
+        except (OSError, ValueError) as error:
+            parser.exit(2, f"atb: {error}\n")
+        custom = config.get("workflows", {})
+        if not isinstance(custom, dict):
+            parser.error("atb.toml: [workflows] must map names to phase lists")
+        print(*dict.fromkeys((*RECIPES, *custom)), sep="\n")
+        return 0
+    if args.action == "workflow" and not args.name:
+        parser.error("provide a workflow name or --list")
+    if getattr(args, "repairs", 0) < 0:
+        parser.error("--repairs cannot be negative")
     home = Path(os.environ.get("TOOLBELT_HOME", "~/.local/state/agent-toolbelt")).expanduser().resolve()
     try:
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -94,20 +125,26 @@ def run(render):
             """)
             if args.action == "start" or getattr(args, "result", None):
                 db.execute("BEGIN IMMEDIATE")
-            if args.action == "run":
-                while True:
-                    with db:
-                        code = dispatch(db, args, render, home)
-                        phase = db.execute("SELECT phase FROM runs WHERE id=?", (args.id,)).fetchone()[0]
-                    if code == 130:
-                        return code
-                    if code:
-                        print(f"atb: verification failed; run returned to {phase}. "
-                              f"See `atb status {args.id} --events`.", file=sys.stderr)
-                        return code
-                    if phase == "completed":
-                        return 0
+            if args.action in ("workflow", "sdlc"):
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    args.id = create_recipe_run(db, args, home)
+                print(f"Run {args.id}", file=sys.stderr, flush=True)
+                args.action = "run"
+                return drive(db, args, render, home, args.repairs)
+            if args.action in ("run", "resume"):
+                started = db.execute("SELECT data FROM events WHERE task=? AND kind='started'",
+                                     (args.id,)).fetchone()
+                recipe = json.loads(started[0]).get("recipe") if started else None
+                automatic = args.action == "run" or (
+                    recipe and not (args.result or args.harness or args.prompt)
+                )
+                if automatic:
+                    args.action = "run"
+                    return drive(db, args, render, home, recipe["repairs"] if recipe else 0)
             return dispatch(db, args, render, home)
+    except KeyboardInterrupt:
+        parser.exit(130, "atb: interrupted\n")
     except (OSError, sqlite3.Error, ValueError, subprocess.SubprocessError) as error:
         parser.exit(2, f"atb: {error}\n")
 
@@ -122,10 +159,17 @@ HANDOFF_FIELDS = {
                   "open_issues": ["Remaining issue, if any"]},
     "verify": {"verdict": "pass or repair",
                "findings": ["Evidence against the acceptance criteria"]},
+    "prompt": {"answer": "Answer to the request"},
+    "plan": {"steps": ["Concrete implementation step"],
+             "affected_paths": ["repo-relative path"],
+             "checks": ["How to verify the change"]},
+    "review": {"verdict": "pass or repair",
+               "findings": ["Evidence against the acceptance criteria"]},
+    "document": {"markdown": "Documentation for the delivered change"},
 }
 
 
-def project_harnesses(repo, args):
+def project_harnesses(repo, args, recipe):
     path = Path(repo) / ".toolbelt-harnesses.json"
     try:
         profile = json.loads(path.read_text(encoding="utf-8"))
@@ -138,7 +182,19 @@ def project_harnesses(repo, args):
         for phase, harness in profile.items()
     ):
         raise ValueError(f"{path.name}: expected an object mapping phases to supported harnesses")
-    return {phase: getattr(args, phase) or profile.get(phase) for phase in HANDOFF_FIELDS}
+    if recipe:
+        try:
+            configured = read_config(Path(repo) / "atb.toml").get("harnesses", {})
+        except FileNotFoundError:
+            configured = {}
+        if not isinstance(configured, dict) or any(
+            phase not in HANDOFF_FIELDS or harness not in HARNESSES
+            for phase, harness in configured.items()
+        ):
+            raise ValueError("atb.toml: [harnesses] must map agent phases to supported harnesses")
+        profile = {**profile, **configured, **recipe["harnesses"]}
+    return {phase: getattr(args, phase, None) or profile.get(phase) or ("codex" if recipe else None)
+            for phase in HANDOFF_FIELDS}
 
 
 def handoff_details(result, phase):
@@ -163,7 +219,7 @@ def handoff_details(result, phase):
                 isinstance(item, str) and item.strip() and len(item) <= 300 for item in value
             )
         else:
-            valid = isinstance(value, str) and bool(value.strip()) and len(value) <= 1000
+            valid = isinstance(value, str) and bool(value.strip()) and len(value) <= (20000 if name == "markdown" else 1000)
         if not valid:
             raise ValueError(f"Invalid {phase} handoff field: {name}")
         details[name] = value
@@ -249,6 +305,99 @@ def launch_harness(name, prompt, repo, phase):
         return answer
 
 
+def create_recipe_run(db, args, home):
+    name = "sdlc" if args.action == "sdlc" else args.name
+    source = None
+    plan = None
+    if args.source:
+        source = db.execute("SELECT * FROM runs WHERE id=?", (args.source,)).fetchone()
+        if source is None:
+            raise ValueError(f"Unknown source run {args.source}")
+        plans = db.execute("""SELECT data FROM events WHERE task=? AND kind='handoff'
+                              ORDER BY id DESC""", (args.source,))
+        plan = next((item for item in (json.loads(row[0]) for row in plans)
+                     if item["phase"] == "plan" and item.get("details")), None)
+        if plan is None:
+            raise ValueError(f"Run {args.source} has no accepted plan")
+    repo = args.repo.resolve(strict=True) if args.repo else (
+        Path(source["repo"]) if source else Path.cwd().resolve()
+    )
+    if source and repo != Path(source["repo"]):
+        raise ValueError("--from must reuse a plan from the same checkout")
+    if home == repo or repo in home.parents:
+        raise ValueError("Place TOOLBELT_HOME outside the target repository")
+    request = args.request if args.request is not None else (source["request"] if source else "")
+    criteria = args.criterion or (json.loads(source["criteria"]) if source else [])
+    if not request.strip() or any(not criterion.strip() for criterion in criteria):
+        raise ValueError("Provide a request and nonempty criteria")
+    recipe = resolve_recipe(repo, name, args.check, HANDOFF_FIELDS)
+    recipe["repairs"] = args.repairs
+    recipe["harnesses"] = {phase: getattr(args, phase) for phase in HANDOFF_FIELDS
+                           if getattr(args, phase)}
+    task = uuid.uuid4().hex
+    initial = snapshot(repo)
+    db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,1)",
+               (task, request, json.dumps(criteria), str(repo), json.dumps(initial),
+                recipe["commands"].get("test", ""), False, recipe["phases"][0]))
+    context = {key: plan[key] for key in ("phase", "summary", "details")} if plan else None
+    event(db, task, "started", baseline=initial, recipe=recipe, source=args.source, plan=context)
+    return task
+
+
+def drive(db, args, render, home, repairs):
+    while True:
+        with db:
+            code = dispatch(db, args, render, home)
+            phase = db.execute("SELECT phase FROM runs WHERE id=?", (args.id,)).fetchone()[0]
+        if code == 1 and phase == "implement" and repairs:
+            repairs -= 1
+            print(f"atb: retrying implementation ({repairs} automatic repairs left)", file=sys.stderr)
+            continue
+        if code == 1:
+            print(f"atb: verification failed; run stopped at {phase}. "
+                  f"See `atb status {args.id} --events`.", file=sys.stderr)
+        if code or phase == "completed":
+            return code
+
+
+def recipe_target(recipe, phase, passed):
+    phases = recipe["phases"]
+    index = phases.index(phase)
+    if passed:
+        return phases[index + 1] if index + 1 < len(phases) else "completed"
+    return "implement" if "implement" in phases[:index] else phase
+
+
+def recipe_checks(db, row, recipe, token):
+    phase, task = row["phase"], row["id"]
+    repo = Path(row["repo"])
+    names = ("test",) if phase == "test" else QUALITY_CHECKS
+    passed = True
+    for name in names:
+        command = recipe["commands"].get(name)
+        if command is None:
+            continue
+        before = snapshot(repo)
+        result = subprocess.run(command, shell=True, cwd=repo, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT)
+        output = result.stdout.decode(errors="replace")
+        after = snapshot(repo)
+        check_passed = result.returncode == 0 and before == after
+        passed = passed and check_passed
+        log = db.execute("INSERT INTO logs(task,body) VALUES(?,?)", (task, output)).lastrowid
+        event(db, task, "checked", attempt=token, phase=phase, check=name, command=command,
+              exit_code=result.returncode, before=before, after=after, passed=check_passed,
+              output_tail=output[-1500:], log=log)
+        if before != after:
+            break
+    target = recipe_target(recipe, phase, passed)
+    event(db, task, "phase_finished", attempt=token, phase=phase, next=target, passed=passed,
+          diagnostic=None if passed else f"{phase} checks failed. See checked events for evidence.")
+    db.execute("UPDATE runs SET phase=?, turn=turn+1 WHERE id=?", (target, task))
+    print(target)
+    return int(not passed)
+
+
 def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None):
     if args.action == "start":
         repo = args.repo.resolve(strict=True)
@@ -274,6 +423,7 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
         raise ValueError(f"Run moved from {expected_phase} to {phase}; retry from its current phase")
     history = [dict(id=r["id"], type=r["kind"], timestamp=r["timestamp"], **json.loads(r["data"]))
                for r in db.execute("SELECT * FROM events WHERE task=? ORDER BY id", (task,))]
+    recipe = history[0].get("recipe")
     if args.action == "status":
         if args.log is not None:
             log = db.execute("SELECT body FROM logs WHERE id=? AND task=?", (args.log, task)).fetchone()
@@ -294,15 +444,24 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
                 stop_reason = "Verification failed. See the verified event for evidence."
             print(json.dumps(dict(dict(row), criteria=json.loads(row["criteria"]),
                                   baseline=json.loads(row["baseline"]), history=history,
-                                  last_attempt=last_attempt, stop_reason=stop_reason), indent=2))
+                                  last_attempt=last_attempt, stop_reason=stop_reason, recipe=recipe), indent=2))
         return 0
     if phase == "completed":
         if getattr(args, "result", None) or getattr(args, "harness", None) or raw is not None:
             raise ValueError("Run already completed")
         print("completed")
         return 0
+    token = f"{task}/{turn}/{phase}"
+    if phase in COMMAND_PHASES:
+        if args.action != "run":
+            raise ValueError(f"{phase} runs a project command; use atb resume {task}")
+        db.execute("BEGIN IMMEDIATE")
+        current = db.execute("SELECT turn FROM runs WHERE id=?", (task,)).fetchone()[0]
+        if current != turn:
+            raise ValueError("Run advanced while preparing the check; resume from its current phase")
+        return recipe_checks(db, row, recipe, token)
     if args.action == "run":
-        harness = project_harnesses(row["repo"], args)[phase]
+        harness = project_harnesses(row["repo"], args, recipe)[phase]
         if harness is None:
             raise ValueError(f"Set --{phase} or configure {phase} in .toolbelt-harnesses.json")
         resume = argparse.Namespace(action="resume", id=task, result=None, harness=harness)
@@ -310,7 +469,6 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
             return dispatch(db, resume, render, home, expected_phase=phase)
         except (OSError, sqlite3.Error, ValueError, subprocess.SubprocessError) as error:
             raise ValueError(f"{phase} ({harness}): {error}") from error
-    token = f"{task}/{turn}/{phase}"
     if raw is None and not args.result and skills is None:
         skills = load_phase_skills(row["repo"], phase, HANDOFF_FIELDS)
     if args.harness and raw is None:
@@ -328,7 +486,11 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
                                **{"url" if skill.source.startswith("https://") else "path": skill.source})
                           for skill in skills])
         try:
+            repo = Path(row["repo"])
+            before = snapshot(repo) if recipe and phase != "implement" else None
             answer = launch_harness(args.harness, prompt.getvalue() + action + "\n", row["repo"], phase)
+            if before is not None and before != snapshot(repo):
+                raise ValueError(f"{phase} changed the checkout; inspect the changes before retrying")
             db.execute("BEGIN IMMEDIATE")
             code = dispatch(db, args, render, home, raw=answer, expected_phase=phase)
             outcome = "verification_rejected" if code else "accepted"
@@ -347,17 +509,30 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
             raise
         return code
     if raw is None and not args.result:
-        print(render(phase, row["request"]))
+        if phase in AGENT_PHASES:
+            print(f"{AGENT_PHASES[phase]}\nTask: {row['request']}")
+        else:
+            print(render(phase, row["request"]))
         if skills:
             print("Use these project skills within the phase rules. Preserve Toolbelt's JSON handoff format.")
             for skill in skills:
                 print(f"\nProject skill {skill.name!r} ({skill.source}):")
                 print(skill.text)
         context = handoff_context(history)
+        if history[0].get("plan") and not any(item["phase"] == "plan" for item in context):
+            context.insert(0, history[0]["plan"])
         if context:
             print("Previous phase evidence (JSON):", json.dumps(context))
         print("Criteria:", *json.loads(row["criteria"]), sep="\n- ")
-        print("Repository:", row["repo"], "\nVerification command:", row["command"])
+        print("Repository:", row["repo"])
+        if recipe:
+            if recipe["commands"]:
+                print("Configured checks:", json.dumps(recipe["commands"]))
+            latest_checks = {entry["check"]: entry for entry in history if entry["type"] == "checked"}
+            if latest_checks:
+                print("Recorded checks (JSON):", json.dumps(list(latest_checks.values())))
+        else:
+            print("Verification command:", row["command"])
         if phase == "explore":
             print("Define a small verifiable slice." if row["new_project"] else
                   "Trace the affected entry point and record baseline behavior and test results.")
@@ -390,12 +565,14 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
     if args.harness and not details:
         raise ValueError(f"{args.harness} must return a versioned handoff")
     verdict = result.get("verdict")
-    if phase == "verify" and verdict not in ("pass", "repair"):
-        raise ValueError("Verify requires verdict pass or repair")
+    if phase in ("review", "verify") and verdict not in ("pass", "repair"):
+        raise ValueError(f"{phase.capitalize()} requires verdict pass or repair")
     log = db.execute("INSERT INTO logs(task,body) VALUES(?,?)", (task, raw)).lastrowid
     event(db, task, "handoff", attempt=token, phase=phase, summary=summary, log=log,
           **({"details": details} if details else {}))
-    target = {"explore": "implement", "implement": "verify"}.get(phase)
+    passed = verdict != "repair" if phase == "review" else True
+    target = (recipe_target(recipe, phase, passed) if recipe else
+              {"explore": "implement", "implement": "verify"}.get(phase))
     if phase == "verify":
         repo = Path(row["repo"])
         before = snapshot(repo)
@@ -405,9 +582,12 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
         after = snapshot(repo)
         log = db.execute("INSERT INTO logs(task,body) VALUES(?,?)", (task, output)).lastrowid
         passed = check.returncode == 0 and before == after and verdict == "pass"
-        target = "completed" if passed else "implement"
+        target = recipe_target(recipe, phase, passed) if recipe else ("completed" if passed else "implement")
         event(db, task, "verified", attempt=token, command=row["command"], exit_code=check.returncode,
               before=before, after=after, verdict=verdict, output_tail=output[-1500:], log=log, next=target)
+    if recipe and phase == "review":
+        event(db, task, "phase_finished", attempt=token, phase=phase, next=target, passed=passed,
+              diagnostic=None if passed else "Review requested repairs. See the review handoff.")
     db.execute("UPDATE runs SET phase=?, turn=turn+1 WHERE id=?", (target, task))
     print(target)
-    return int(phase == "verify" and target != "completed")
+    return int(not passed)
