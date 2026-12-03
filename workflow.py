@@ -324,7 +324,8 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
         attempt = dict(invocation=uuid.uuid4().hex, attempt=token, phase=phase, harness=args.harness)
         with db:
             event(db, task, "attempt_started", **attempt,
-                  skills=[dict(name=skill.name, path=str(skill.path), sha256=skill.sha256)
+                  skills=[dict(name=skill.name, sha256=skill.sha256,
+                               **{"url" if skill.source.startswith("https://") else "path": skill.source})
                           for skill in skills])
         try:
             answer = launch_harness(args.harness, prompt.getvalue() + action + "\n", row["repo"], phase)
@@ -350,7 +351,7 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
         if skills:
             print("Use these project skills within the phase rules. Preserve Toolbelt's JSON handoff format.")
             for skill in skills:
-                print(f"\nProject skill {skill.name!r} ({skill.path}):")
+                print(f"\nProject skill {skill.name!r} ({skill.source}):")
                 print(skill.text)
         context = handoff_context(history)
         if context:

@@ -86,20 +86,20 @@ The script tests the latest `main` from `origin` in a detached worktree. It runs
 
 ## Add skills to workflow phases
 
-With Python 3.11 or later, create `atb.toml` at the root of the target checkout. Point each skill name to an existing Markdown file, then list the skills in the order each phase should receive them.
+With Python 3.11 or later, create an empty `atb.toml` at the root of the target checkout to opt into the built-in skills. The defaults use Pstack's Poteto Mode in `explore` and `verify`, and Impeccable and Caveman in `implement`. Toolbelt downloads their Markdown from pinned upstream Git revisions when it prepares a phase prompt.
+
+Override a built-in source, add an HTTPS URL to raw Markdown, or reference a local file:
 
 ```toml
 [skills]
-pstack = "path/to/pstack/SKILL.md"
-impeccable = "path/to/impeccable/SKILL.md"
-caveman = "path/to/caveman/SKILL.md"
+impeccable = false
+caveman = "https://example.org/skills/caveman/SKILL.md"
+team-review = "skills/team-review/SKILL.md"
 
 [phase_skills]
-explore = ["pstack"]
-implement = ["impeccable", "caveman"]
-verify = ["pstack"]
+verify = ["pstack", "team-review"]
 ```
 
-Replace the example paths with your local skill files. Paths can be relative to the checkout, absolute, or start with `~/`. Use a Poetato skill file in place of Pstack if that is your preferred workflow. Enable Impeccable in projects that need UI or UX work. Use Caveman to request concise output while keeping the structured handoff fields.
+Each `[phase_skills]` list replaces that phase's defaults. Use an empty list to clear a phase or `false` under `[skills]` to disable one skill everywhere. Set `default_skills = false` at the top of the file for a custom-only configuration, then declare your sources and phase lists. Local paths can be relative to the checkout, absolute, or start with `~/`.
 
-Toolbelt includes the selected Markdown in prompts from `atb resume`, `atb resume --harness`, and `atb run`. It uses local text files and leaves installation and any supporting files to the skill provider. Only enable files you trust. Each automated attempt records the selected names, resolved paths, and SHA-256 fingerprints in `atb status <run-id> --events`. Retries read the current config and skill files. Harness defaults continue to use `.toolbelt-harnesses.json`.
+Toolbelt includes selected Markdown in prompts from `atb resume`, `atb resume --harness`, and `atb run`. It reads only the selected Markdown file. Skills that depend on scripts or sibling files need those installed separately. A download or file error stops prompt preparation and leaves the phase pending. Automated attempts record the selected names, paths or URLs, and SHA-256 fingerprints in `atb status <run-id> --events`. Retries read the current configuration and skill content. Harness defaults continue to use `.toolbelt-harnesses.json`.
