@@ -5,41 +5,59 @@ Portable skills and phase prompts for software development. Run each phase from 
 ## Render a standalone prompt
 
 ```sh
-tb() { python3 /path/to/agent-toolbelt/toolbelt.py "$@"; }
-tb explore "Fix duplicate calendar events" > /tmp/explore.txt
-tb implement "Fix duplicate calendar events" --handoff /tmp/explore.md
-tb verify "Fix duplicate calendar events" --handoff /tmp/implement.md
+atb() { python3 /path/to/agent-toolbelt/toolbelt.py "$@"; }
+atb explore "Fix duplicate calendar events" > /tmp/explore.txt
+atb implement "Fix duplicate calendar events" --handoff /tmp/explore.md
+atb verify "Fix duplicate calendar events" --handoff /tmp/implement.md
 ```
 
 ## Run a resumable task
+
+### Start a run
 
 From the target project root, configure its trusted verification command in a text file named `.toolbelt-check`. Alternatively, supply `--check 'command'` to start. The engine saves the selected command at start and runs it in the original project directory.
 
 ```sh
 echo 'python3 -B -m unittest discover' > .toolbelt-check
-run=$(tb start 'Fix duplicate calendar events' --criterion 'Replaying an event creates one record')
-tb resume "$run" > /tmp/phase.txt
+run=$(atb start 'Fix duplicate calendar events' --criterion 'Replaying an event creates one record')
+```
+
+### Run the pending phases with harnesses
+
+```sh
+atb run "$run" --explore agy --implement opencode --verify pi
+atb status "$run" --events
+```
+
+Install and authenticate each selected harness before running it. A harness failure or invalid handoff exits 2 and leaves that phase pending. If the verification gate fails, the command exits 1 and sends the run back to implementation. Invoke `atb run` again with the same ID to continue. You can change the harness for the pending phase. Completed runs exit successfully without launching a harness.
+
+### Run one phase at a time
+
+Use `atb resume "$run" --harness agy` to run the pending phase with a single harness, or render the prompt for a manual handoff.
+
+```sh
+atb resume "$run" > /tmp/phase.txt
 ```
 
 Give the prompt to your chosen harness. Ask it to return the JSON object shown at the end, preserving the attempt identifier and replacing the summary with its findings. For an existing project, include the affected entry point, observed baseline and tests. Use `start --new` for a new project and describe the smallest runnable slice and how to check it. Repeat `--criterion` for additional criteria.
 
 ```sh
-tb resume "$run" --result /tmp/explore.json
-tb resume "$run" > /tmp/implement.txt
+atb resume "$run" --result /tmp/explore.json
+atb resume "$run" > /tmp/implement.txt
 # Give implement.txt to the next harness and save its result.
-tb resume "$run" --result /tmp/implement.json
-tb resume "$run" > /tmp/verify.txt
+atb resume "$run" --result /tmp/implement.json
+atb resume "$run" > /tmp/verify.txt
 # The reviewer sets verdict to pass or repair and explains why.
-tb resume "$run" --result /tmp/verify.json
+atb resume "$run" --result /tmp/verify.json
 ```
 
-Submitting the verification handoff executes the command. Completion requires exit zero, a passing review and the same revision and working tree fingerprint before and after the check. A failed gate exits 1 and returns the task to implementation. In a fresh shell, redefine the tb function, use the saved run ID and run:
+Submitting the verification handoff executes the command. Completion requires exit zero, a passing review and the same revision and working tree fingerprint before and after the check. A failed gate exits 1 and returns the task to implementation. In a fresh shell, redefine the atb function, use the saved run ID and run:
 
 ```sh
-tb status "$run"
-tb resume "$run" > /tmp/repair.txt
-tb status "$run" --events           # one JSON event per line, ordered by id
-tb status "$run" --log 3            # use the log id from an event
+atb status "$run"
+atb resume "$run" > /tmp/repair.txt
+atb status "$run" --events           # one JSON event per line, ordered by id
+atb status "$run" --log 3            # use the log id from an event
 ```
 
 Submit the repair result, then a fresh verification result. A stale result is rejected. Each prompt includes only its phase skill and the previous summary. A repair also gets the check's output tail and a reference to the full output. Each handoff file is archived verbatim and may include an optional transcript field.

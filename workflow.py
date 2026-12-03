@@ -14,6 +14,9 @@ import uuid
 from pathlib import Path
 
 
+HARNESSES = ("codex", "pi", "claude", "opencode", "gemini", "agy", "grok")
+
+
 def snapshot(repo):
     def git(*args, check=True):
         return subprocess.run(["git", *args], cwd=repo, capture_output=True, check=check)
@@ -50,7 +53,7 @@ def event(db, task, kind, **fields):
 
 
 def run(render):
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(prog="atb")
     commands = parser.add_subparsers(dest="action", required=True)
     start = commands.add_parser("start")
     start.add_argument("request")
@@ -64,11 +67,15 @@ def run(render):
         if name == "resume":
             inputs = sub.add_mutually_exclusive_group()
             inputs.add_argument("--result", type=Path)
-            inputs.add_argument("--harness", choices=("codex", "pi", "claude", "opencode", "gemini", "agy", "grok"),
+            inputs.add_argument("--harness", choices=HARNESSES,
                                 help="Run one phase and submit its structured handoff")
         else:
             sub.add_argument("--events", action="store_true")
             sub.add_argument("--log", type=int)
+    auto = commands.add_parser("run", help="Run all pending phases of an existing run")
+    auto.add_argument("id")
+    for phase in HANDOFF_FIELDS:
+        auto.add_argument(f"--{phase}", choices=HARNESSES, required=True)
     args = parser.parse_args()
     home = Path(os.environ.get("TOOLBELT_HOME", "~/.local/state/agent-toolbelt")).expanduser().resolve()
     try:
@@ -85,9 +92,20 @@ def run(render):
             """)
             if args.action == "start" or getattr(args, "result", None):
                 db.execute("BEGIN IMMEDIATE")
+            if args.action == "run":
+                while True:
+                    with db:
+                        code = dispatch(db, args, render, home)
+                        phase = db.execute("SELECT phase FROM runs WHERE id=?", (args.id,)).fetchone()[0]
+                    if code:
+                        print(f"atb: verification failed; run returned to {phase}. "
+                              f"See `atb status {args.id} --events`.", file=sys.stderr)
+                        return code
+                    if phase == "completed":
+                        return 0
             return dispatch(db, args, render, home)
     except (OSError, sqlite3.Error, ValueError, subprocess.SubprocessError) as error:
-        parser.exit(2, f"toolbelt: {error}\n")
+        parser.exit(2, f"atb: {error}\n")
 
 
 # Versioned handoff fields. Legacy results can omit schema_version.
@@ -211,7 +229,7 @@ def launch_harness(name, prompt, repo, phase):
         return answer
 
 
-def dispatch(db, args, render, home, raw=None):
+def dispatch(db, args, render, home, raw=None, expected_phase=None):
     if args.action == "start":
         repo = args.repo.resolve(strict=True)
         if home == repo or repo in home.parents:
@@ -232,6 +250,8 @@ def dispatch(db, args, render, home, raw=None):
     if row is None:
         raise ValueError("Unknown run " + task)
     phase, turn = row["phase"], row["turn"]
+    if expected_phase is not None and phase != expected_phase:
+        raise ValueError(f"Run moved from {expected_phase} to {phase}; retry from its current phase")
     history = [dict(id=r["id"], type=r["kind"], timestamp=r["timestamp"], **json.loads(r["data"]))
                for r in db.execute("SELECT * FROM events WHERE task=? ORDER BY id", (task,))]
     if args.action == "status":
@@ -248,10 +268,17 @@ def dispatch(db, args, render, home, raw=None):
                                   baseline=json.loads(row["baseline"]), history=history), indent=2))
         return 0
     if phase == "completed":
-        if args.result or args.harness or raw is not None:
+        if getattr(args, "result", None) or getattr(args, "harness", None) or raw is not None:
             raise ValueError("Run already completed")
         print("completed")
         return 0
+    if args.action == "run":
+        harness = getattr(args, phase)
+        resume = argparse.Namespace(action="resume", id=task, result=None, harness=harness)
+        try:
+            return dispatch(db, resume, render, home, expected_phase=phase)
+        except (OSError, sqlite3.Error, ValueError, subprocess.SubprocessError) as error:
+            raise ValueError(f"{phase} ({harness}): {error}") from error
     token = f"{task}/{turn}/{phase}"
     if args.harness and raw is None:
         prompt = io.StringIO()
@@ -263,7 +290,7 @@ def dispatch(db, args, render, home, raw=None):
                   "Inspect the checkout without editing files.")
         answer = launch_harness(args.harness, prompt.getvalue() + action + "\n", row["repo"], phase)
         db.execute("BEGIN IMMEDIATE")
-        return dispatch(db, args, render, home, raw=answer)
+        return dispatch(db, args, render, home, raw=answer, expected_phase=phase)
     if raw is None and not args.result:
         print(render(phase, row["request"]))
         context = handoff_context(history)
