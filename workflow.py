@@ -184,6 +184,7 @@ def launch_harness(name, prompt, repo, phase):
                 "claude": ["claude", "-p", "--output-format", "text", prompt],
                 "opencode": ["opencode", "run", "--format", "json", prompt],
                 "gemini": ["gemini", "--output-format", "text", "-p", prompt],
+                "agy": ["agy", "-p", prompt, "--output-format", "json"],
                 "grok": ["grok", "-p", prompt],
             }[name]
             prompt = ""
@@ -194,6 +195,16 @@ def launch_harness(name, prompt, repo, phase):
         answer = output.read_text(encoding="utf-8") if name == "codex" else process.stdout
         if name == "opencode":
             answer = opencode_answer(answer)
+        if name == "agy":
+            try:
+                result = json.loads(answer)
+            except json.JSONDecodeError as error:
+                raise ValueError("agy returned invalid JSON output") from error
+            if not isinstance(result, dict) or result.get("status") != "SUCCESS":
+                raise ValueError("agy did not report a successful run")
+            answer = result.get("response")
+            if not isinstance(answer, str) or not answer.strip():
+                raise ValueError("agy returned no final response")
         lines = answer.strip().splitlines()
         if len(lines) >= 3 and lines[0] in ("```json", "```") and lines[-1] == "```":
             answer = "\n".join(lines[1:-1])
