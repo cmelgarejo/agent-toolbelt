@@ -83,3 +83,23 @@ Run the example recovery and compatibility tests with `python3 -m unittest test_
 Install and authenticate Antigravity (`agy`), OpenCode, Pi, and Codex. From the repository root, run `./scripts/test-atb-mac.sh`. Set `ATB_REPO` to the clone path when invoking the script from another directory.
 
 The script tests the latest `main` from `origin` in a detached worktree. It runs Antigravity, OpenCode, and Pi in sequence, then forces an OpenCode failure and resumes the same run with Codex and Pi. It prints the path to the worktree and event logs.
+
+## Add skills to workflow phases
+
+With Python 3.11 or later, create `atb.toml` at the root of the target checkout. Point each skill name to an existing Markdown file, then list the skills in the order each phase should receive them.
+
+```toml
+[skills]
+pstack = "path/to/pstack/SKILL.md"
+impeccable = "path/to/impeccable/SKILL.md"
+caveman = "path/to/caveman/SKILL.md"
+
+[phase_skills]
+explore = ["pstack"]
+implement = ["impeccable", "caveman"]
+verify = ["pstack"]
+```
+
+Replace the example paths with your local skill files. Paths can be relative to the checkout, absolute, or start with `~/`. Use a Poetato skill file in place of Pstack if that is your preferred workflow. Enable Impeccable in projects that need UI or UX work. Use Caveman to request concise output while keeping the structured handoff fields.
+
+Toolbelt includes the selected Markdown in prompts from `atb resume`, `atb resume --harness`, and `atb run`. It uses local text files and leaves installation and any supporting files to the skill provider. Only enable files you trust. Each automated attempt records the selected names, resolved paths, and SHA-256 fingerprints in `atb status <run-id> --events`. Retries read the current config and skill files. Harness defaults continue to use `.toolbelt-harnesses.json`.

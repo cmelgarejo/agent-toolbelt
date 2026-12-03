@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -94,6 +95,12 @@ prompt = sys.stdin.read() if name == "pi" else sys.argv[3 if name == "agy" else 
 result = json.loads(prompt.split("Return a JSON file: ", 1)[1].splitlines()[0])
 phase = result["attempt"].rsplit("/", 1)[-1]
 mode = Path(sys.argv[0]).with_name("mode").read_text()
+if mode == "skills":
+    if phase == "implement":
+        assert prompt.index("UX skill instructions") < prompt.index("Concise skill instructions")
+    else:
+        assert "UX skill instructions" not in prompt
+        assert "Concise skill instructions" not in prompt
 if name == "opencode" and mode == "interrupt":
     import time
     Path("answer").write_text("partial")
@@ -219,6 +226,50 @@ print(answer)
         started = {e["invocation"] for e in events if e["type"] == "attempt_started"}
         finished = {e["invocation"] for e in events if e["type"] == "attempt_finished"}
         self.assertEqual(started, finished)
+
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
+    def test_phase_skills_in_manual_and_automated_prompts(self):
+        self.prepare_automated_run()
+        ux = self.repo / "UX.md"
+        ux.write_text("UX skill instructions")
+        concise = self.root / "concise.md"
+        concise.write_text("Concise skill instructions")
+        (self.repo / "atb.toml").write_text(
+            '[skills]\nimpeccable = "UX.md"\n'
+            f'caveman = {json.dumps(str(concise))}\n'
+            '[phase_skills]\nimplement = ["impeccable", "caveman"]\n'
+        )
+        self.assertNotIn("UX skill instructions", self.cli("resume", self.run_id))
+        self.mode.write_text("skills")
+        self.cli("resume", self.run_id, "--harness", "agy")
+        prompt = self.cli("resume", self.run_id)
+        self.assertLess(prompt.index("UX skill instructions"), prompt.index("Concise skill instructions"))
+        self.automate()
+        starts = [e for e in self.events() if e["type"] == "attempt_started"]
+        self.assertEqual([e["skills"] for e in starts], [
+            [],
+            [dict(name="impeccable", path=str(ux.resolve()),
+                  sha256=hashlib.sha256(ux.read_bytes()).hexdigest()),
+             dict(name="caveman", path=str(concise.resolve()),
+                  sha256=hashlib.sha256(concise.read_bytes()).hexdigest())],
+            [],
+        ])
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
+    def test_invalid_skill_configuration_leaves_phase_pending(self):
+        self.prepare_automated_run()
+        config = self.repo / "atb.toml"
+        config.write_text('[phase_skills]\nexplore = ["missing"]\n')
+        self.automate(code=2)
+        self.assertIn("declared skills", self.stderr)
+        config.write_text(
+            '[skills]\npstack = "missing.md"\n[phase_skills]\nexplore = ["pstack"]\n'
+        )
+        self.automate(code=2)
+        self.assertIn("Cannot read skill 'pstack'", self.stderr)
+        self.assertEqual([e["type"] for e in self.events()], ["started"])
+        self.assertEqual(json.loads(self.cli("status", self.run_id))["phase"], "explore")
 
 
 class OpenCodeOutputTest(unittest.TestCase):

@@ -13,6 +13,8 @@ import sys
 import uuid
 from pathlib import Path
 
+from skill_config import load_phase_skills
+
 
 HARNESSES = ("codex", "pi", "claude", "opencode", "gemini", "agy", "grok")
 
@@ -247,7 +249,7 @@ def launch_harness(name, prompt, repo, phase):
         return answer
 
 
-def dispatch(db, args, render, home, raw=None, expected_phase=None):
+def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None):
     if args.action == "start":
         repo = args.repo.resolve(strict=True)
         if home == repo or repo in home.parents:
@@ -309,17 +311,21 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None):
         except (OSError, sqlite3.Error, ValueError, subprocess.SubprocessError) as error:
             raise ValueError(f"{phase} ({harness}): {error}") from error
     token = f"{task}/{turn}/{phase}"
+    if raw is None and not args.result and skills is None:
+        skills = load_phase_skills(row["repo"], phase, HANDOFF_FIELDS)
     if args.harness and raw is None:
         prompt = io.StringIO()
         manual = argparse.Namespace(**vars(args))
         manual.harness = None
         with redirect_stdout(prompt):
-            dispatch(db, manual, render, home)
+            dispatch(db, manual, render, home, expected_phase=phase, skills=skills)
         action = ("Apply the requested change in the checkout." if phase == "implement" else
                   "Inspect the checkout without editing files.")
         attempt = dict(invocation=uuid.uuid4().hex, attempt=token, phase=phase, harness=args.harness)
         with db:
-            event(db, task, "attempt_started", **attempt)
+            event(db, task, "attempt_started", **attempt,
+                  skills=[dict(name=skill.name, path=str(skill.path), sha256=skill.sha256)
+                          for skill in skills])
         try:
             answer = launch_harness(args.harness, prompt.getvalue() + action + "\n", row["repo"], phase)
             db.execute("BEGIN IMMEDIATE")
@@ -341,6 +347,11 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None):
         return code
     if raw is None and not args.result:
         print(render(phase, row["request"]))
+        if skills:
+            print("Use these project skills within the phase rules. Preserve Toolbelt's JSON handoff format.")
+            for skill in skills:
+                print(f"\nProject skill {skill.name!r} ({skill.path}):")
+                print(skill.text)
         context = handoff_context(history)
         if context:
             print("Previous phase evidence (JSON):", json.dumps(context))
