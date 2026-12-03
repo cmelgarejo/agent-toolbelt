@@ -21,6 +21,7 @@ class WorkflowTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.repo = self.root / "project"
         self.repo.mkdir()
+        (self.repo / "atb.config").touch()
         self.file = self.root / "handoff.json"
         self.env = dict(os.environ, TOOLBELT_HOME=str(self.root / "state"),
                         PYTHONDONTWRITEBYTECODE="1")
@@ -228,15 +229,15 @@ print(answer)
         self.assertEqual(started, finished)
 
 
-    @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
+    @unittest.skipUnless(sys.version_info >= (3, 11), "atb.config requires tomllib")
     def test_phase_skills_in_manual_and_automated_prompts(self):
         self.prepare_automated_run()
         ux = self.repo / "UX.md"
         ux.write_text("UX skill instructions")
         concise = self.root / "concise.md"
         concise.write_text("Concise skill instructions")
-        (self.repo / "atb.toml").write_text(
-            'default_skills = false\n[skills]\nimpeccable = "UX.md"\n'
+        (self.repo / "atb.config").write_text(
+            '[skills]\nimpeccable = "UX.md"\n'
             f'caveman = {json.dumps(str(concise))}\n'
             '[phase_skills]\nimplement = ["impeccable", "caveman"]\n'
         )
@@ -256,11 +257,11 @@ print(answer)
             [],
         ])
 
-    @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
+    @unittest.skipUnless(sys.version_info >= (3, 11), "atb.config requires tomllib")
     def test_invalid_skill_configuration_leaves_phase_pending(self):
         self.prepare_automated_run()
-        config = self.repo / "atb.toml"
-        config.write_text('default_skills = false\n[phase_skills]\nexplore = ["missing"]\n')
+        config = self.repo / "atb.config"
+        config.write_text('[phase_skills]\nexplore = ["missing"]\n')
         self.automate(code=2)
         self.assertIn("declared skills", self.stderr)
         config.write_text(
@@ -272,32 +273,33 @@ print(answer)
         self.assertEqual(json.loads(self.cli("status", self.run_id))["phase"], "explore")
 
 
-@unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
+@unittest.skipUnless(sys.version_info >= (3, 11), "atb.config requires tomllib")
 class OnlineSkillTest(unittest.TestCase):
     def test_defaults_overrides_and_disabling(self):
         from unittest.mock import patch
-        from skill_config import DEFAULT_SOURCES, load_phase_skills
+        from skill_config import load_phase_skills
 
         phases = ("explore", "implement", "verify")
         with tempfile.TemporaryDirectory() as directory:
-            config = Path(directory) / "atb.toml"
+            config = Path(directory) / "atb.config"
             with patch("skill_config.read_remote", return_value=b"# A skill") as download:
-                self.assertEqual(load_phase_skills(directory, "implement", phases), [])
-                download.assert_not_called()
-                config.touch()
+                self.assertEqual(
+                    [skill.name for skill in load_phase_skills(directory, "explore", phases)], ["pstack"]
+                )
                 skills = load_phase_skills(directory, "implement", phases)
                 self.assertEqual([skill.name for skill in skills], ["impeccable", "caveman"])
-                self.assertEqual(skills[0].source, DEFAULT_SOURCES["impeccable"])
+                self.assertTrue(all(skill.source.startswith("https://") for skill in skills))
+                config.touch()
+                download.reset_mock()
+                self.assertEqual(load_phase_skills(directory, "implement", phases), [])
+                download.assert_not_called()
                 config.write_text('[skills]\nimpeccable = false\n'
-                                  'caveman = "https://example.org/skills/SKILL.md"\n')
+                                  'caveman = "https://example.org/skills/SKILL.md"\n'
+                                  '[phase_skills]\nimplement = ["impeccable", "caveman"]\n')
                 skills = load_phase_skills(directory, "implement", phases)
                 self.assertEqual([skill.name for skill in skills], ["caveman"])
                 download.assert_called_with("https://example.org/skills/SKILL.md")
                 self.assertEqual(skills[0].sha256, hashlib.sha256(b"# A skill").hexdigest())
-                config.write_text("default_skills = false\n")
-                download.reset_mock()
-                self.assertEqual(load_phase_skills(directory, "implement", phases), [])
-                download.assert_not_called()
 
     def test_plain_http_is_rejected(self):
         from skill_config import read_remote

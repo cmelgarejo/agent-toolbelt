@@ -1,6 +1,6 @@
 # Agent Toolbelt
 
-Portable skills and phase prompts for software development. Run each phase from the target checkout using any harness. Requires Python 3.8+ and Git.
+Portable skills and phase prompts for software development. Run each phase from the target checkout using any harness. Requires Python 3.11+ and Git.
 
 ## Render a standalone prompt
 
@@ -86,9 +86,9 @@ The script tests the latest `main` from `origin` in a detached worktree. It runs
 
 ## Add skills to workflow phases
 
-With Python 3.11 or later, create an empty `atb.toml` at the root of the target checkout to opt into the built-in skills. The defaults use Pstack's Poteto Mode in `explore` and `verify`, and Impeccable and Caveman in `implement`. Toolbelt downloads their Markdown from pinned upstream Git revisions when it prepares a phase prompt.
+Toolbelt ships with an `atb.config` file in TOML format. It uses Pstack's Poteto Mode in `explore` and `verify`, and Impeccable and Caveman in `implement`. Toolbelt downloads their Markdown from pinned upstream Git revisions when it prepares a phase prompt.
 
-Override a built-in source, add an HTTPS URL to raw Markdown, or reference a local file:
+To customize a project, copy the bundled `atb.config` to the root of the target checkout and edit it. The project file replaces the bundled file. This example mixes an HTTPS URL and a local Markdown file.
 
 ```toml
 [skills]
@@ -97,9 +97,10 @@ caveman = "https://example.org/skills/caveman/SKILL.md"
 team-review = "skills/team-review/SKILL.md"
 
 [phase_skills]
-verify = ["pstack", "team-review"]
+implement = ["impeccable", "caveman"]
+verify = ["team-review"]
 ```
 
-Each `[phase_skills]` list replaces that phase's defaults. Use an empty list to clear a phase or `false` under `[skills]` to disable one skill everywhere. Set `default_skills = false` at the top of the file for a custom-only configuration, then declare your sources and phase lists. Local paths can be relative to the checkout, absolute, or start with `~/`.
+Set a skill to `false` to disable it. To remove a skill, delete its entry and its references in `[phase_skills]`. An empty project `atb.config` disables all skills. Local paths can be relative to the config file, absolute, or start with `~/`.
 
 Toolbelt includes selected Markdown in prompts from `atb resume`, `atb resume --harness`, and `atb run`. It reads only the selected Markdown file. Skills that depend on scripts or sibling files need those installed separately. A download or file error stops prompt preparation and leaves the phase pending. Automated attempts record the selected names, paths or URLs, and SHA-256 fingerprints in `atb status <run-id> --events`. Retries read the current configuration and skill content. Harness defaults continue to use `.toolbelt-harnesses.json`.

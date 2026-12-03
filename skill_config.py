@@ -8,19 +8,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 
 
-DEFAULT_SOURCES = {
-    "pstack": "https://raw.githubusercontent.com/backnotprop/pstack/"
-              "0bd986baf1396abce4fdfbf9b9fad072c9ef1c5c/skills/poteto-mode/SKILL.md",
-    "impeccable": "https://raw.githubusercontent.com/pbakaus/impeccable/"
-                  "85d0df9e210df6e5f88db32fd44657a2e34ce9f8/.agents/skills/impeccable/SKILL.md",
-    "caveman": "https://raw.githubusercontent.com/JuliusBrussee/caveman/"
-               "41d4d9afb04a62a4ced3285326998b44895493b1/skills/caveman/SKILL.md",
-}
-DEFAULT_PHASE_SKILLS = {
-    "explore": ["pstack"],
-    "implement": ["impeccable", "caveman"],
-    "verify": ["pstack"],
-}
+DEFAULT_CONFIG = Path(__file__).with_name("atb.config")
 MAX_REMOTE_BYTES = 256 * 1024
 
 
@@ -56,45 +44,40 @@ class PhaseSkill(NamedTuple):
 
 def load_phase_skills(repo, phase, phases):
     repo = Path(repo)
-    config_path = repo / "atb.toml"
+    config_path = repo / "atb.config"
     try:
         config_file = config_path.open("rb")
     except FileNotFoundError:
-        return []
+        config_path = DEFAULT_CONFIG
+        config_file = config_path.open("rb")
 
     with config_file:
         try:
             import tomllib
         except ImportError as error:
-            raise ValueError("Reading atb.toml requires Python 3.11 or later") from error
+            raise ValueError("Reading atb.config requires Python 3.11 or later") from error
         try:
             config = tomllib.load(config_file)
-        except (ValueError, UnicodeError) as error:
-            raise ValueError(f"atb.toml: {error}") from error
+        except ValueError as error:
+            raise ValueError(f"{config_path}: {error}") from error
 
-    use_defaults = config.get("default_skills", True)
-    if not isinstance(use_defaults, bool):
-        raise ValueError("atb.toml: default_skills must be true or false")
-    overrides = config.get("skills", {})
+    sources = config.get("skills", {})
     selections = config.get("phase_skills", {})
-    if not isinstance(overrides, dict) or any(
+    if not isinstance(sources, dict) or any(
         source is not False and (not isinstance(source, str) or not source.strip())
-        for source in overrides.values()
+        for source in sources.values()
     ):
-        raise ValueError("atb.toml: [skills] entries must be Markdown paths, HTTPS URLs, or false")
-    sources = {**(DEFAULT_SOURCES if use_defaults else {}), **overrides}
+        raise ValueError(f"{config_path}: [skills] entries must be Markdown paths, HTTPS URLs, or false")
     if not isinstance(selections, dict) or any(
         key not in phases or not isinstance(names, list)
         or any(not isinstance(name, str) or name not in sources for name in names)
         or len(names) != len(set(names))
         for key, names in selections.items()
     ):
-        raise ValueError("atb.toml: [phase_skills] must list distinct, declared skills for each phase")
+        raise ValueError(f"{config_path}: [phase_skills] must list distinct, declared skills for each phase")
 
-    defaults = [name for name in DEFAULT_PHASE_SKILLS.get(phase, [])
-                if use_defaults and name in sources]
     skills = []
-    for name in selections.get(phase, defaults):
+    for name in selections.get(phase, []):
         source = sources[name]
         if source is False:
             continue
@@ -102,7 +85,7 @@ def load_phase_skills(repo, phase, phases):
             if "://" in source:
                 data = read_remote(source)
             else:
-                path = (repo / Path(source).expanduser()).resolve()
+                path = (config_path.parent / Path(source).expanduser()).resolve()
                 if path.suffix.lower() != ".md":
                     raise ValueError(f"Expected a Markdown file: {path}")
                 data = path.read_bytes()

@@ -26,7 +26,9 @@ prepare_repo() {
   cd "$1"
   git init -q
   printf 'before\n' > answer.txt
-  git add answer.txt
+  # Keep this harness smoke test independent of upstream skill downloads.
+  touch atb.config
+  git add answer.txt atb.config
   git -c user.name='ATB Test' -c user.email='atb-test@example.invalid' \
     commit -qm 'Add baseline fixture'
 
