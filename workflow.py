@@ -75,7 +75,7 @@ def run(render):
     auto = commands.add_parser("run", help="Run all pending phases of an existing run")
     auto.add_argument("id")
     for phase in HANDOFF_FIELDS:
-        auto.add_argument(f"--{phase}", choices=HARNESSES, required=True)
+        auto.add_argument(f"--{phase}", choices=HARNESSES)
     args = parser.parse_args()
     home = Path(os.environ.get("TOOLBELT_HOME", "~/.local/state/agent-toolbelt")).expanduser().resolve()
     try:
@@ -97,6 +97,8 @@ def run(render):
                     with db:
                         code = dispatch(db, args, render, home)
                         phase = db.execute("SELECT phase FROM runs WHERE id=?", (args.id,)).fetchone()[0]
+                    if code == 130:
+                        return code
                     if code:
                         print(f"atb: verification failed; run returned to {phase}. "
                               f"See `atb status {args.id} --events`.", file=sys.stderr)
@@ -119,6 +121,22 @@ HANDOFF_FIELDS = {
     "verify": {"verdict": "pass or repair",
                "findings": ["Evidence against the acceptance criteria"]},
 }
+
+
+def project_harnesses(repo, args):
+    path = Path(repo) / ".toolbelt-harnesses.json"
+    try:
+        profile = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        profile = {}
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{path.name}: {error}") from error
+    if not isinstance(profile, dict) or any(
+        phase not in HANDOFF_FIELDS or harness not in HARNESSES
+        for phase, harness in profile.items()
+    ):
+        raise ValueError(f"{path.name}: expected an object mapping phases to supported harnesses")
+    return {phase: getattr(args, phase) or profile.get(phase) for phase in HANDOFF_FIELDS}
 
 
 def handoff_details(result, phase):
@@ -264,8 +282,17 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None):
             for item in history:
                 print(json.dumps(dict(run=task, **item)))
         else:
+            last_attempt = next((entry for entry in reversed(history)
+                                 if entry["type"] in ("attempt_started", "attempt_finished")), None)
+            latest = history[-1]
+            stop_reason = latest.get("diagnostic")
+            if latest["type"] == "attempt_started":
+                stop_reason = "No outcome recorded. Confirm the harness has stopped before retrying."
+            elif latest["type"] == "verified" and latest["next"] == "implement":
+                stop_reason = "Verification failed. See the verified event for evidence."
             print(json.dumps(dict(dict(row), criteria=json.loads(row["criteria"]),
-                                  baseline=json.loads(row["baseline"]), history=history), indent=2))
+                                  baseline=json.loads(row["baseline"]), history=history,
+                                  last_attempt=last_attempt, stop_reason=stop_reason), indent=2))
         return 0
     if phase == "completed":
         if getattr(args, "result", None) or getattr(args, "harness", None) or raw is not None:
@@ -273,7 +300,9 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None):
         print("completed")
         return 0
     if args.action == "run":
-        harness = getattr(args, phase)
+        harness = project_harnesses(row["repo"], args)[phase]
+        if harness is None:
+            raise ValueError(f"Set --{phase} or configure {phase} in .toolbelt-harnesses.json")
         resume = argparse.Namespace(action="resume", id=task, result=None, harness=harness)
         try:
             return dispatch(db, resume, render, home, expected_phase=phase)
@@ -288,9 +317,28 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None):
             dispatch(db, manual, render, home)
         action = ("Apply the requested change in the checkout." if phase == "implement" else
                   "Inspect the checkout without editing files.")
-        answer = launch_harness(args.harness, prompt.getvalue() + action + "\n", row["repo"], phase)
-        db.execute("BEGIN IMMEDIATE")
-        return dispatch(db, args, render, home, raw=answer, expected_phase=phase)
+        attempt = dict(invocation=uuid.uuid4().hex, attempt=token, phase=phase, harness=args.harness)
+        with db:
+            event(db, task, "attempt_started", **attempt)
+        try:
+            answer = launch_harness(args.harness, prompt.getvalue() + action + "\n", row["repo"], phase)
+            db.execute("BEGIN IMMEDIATE")
+            code = dispatch(db, args, render, home, raw=answer, expected_phase=phase)
+            outcome = "verification_rejected" if code else "accepted"
+            diagnostic = "Verification failed. See the verified event for evidence." if code else None
+            event(db, task, "attempt_finished", **attempt, outcome=outcome, diagnostic=diagnostic)
+        except (KeyboardInterrupt, OSError, sqlite3.Error, ValueError, subprocess.SubprocessError) as error:
+            db.rollback()
+            interrupted = isinstance(error, KeyboardInterrupt)
+            with db:
+                event(db, task, "attempt_finished", **attempt,
+                      outcome="interrupted" if interrupted else "failed",
+                      diagnostic="Interrupted by user" if interrupted else str(error)[:1000])
+            if interrupted:
+                print(f"atb: interrupted during {phase} ({args.harness})", file=sys.stderr)
+                return 130
+            raise
+        return code
     if raw is None and not args.result:
         print(render(phase, row["request"]))
         context = handoff_context(history)
@@ -302,8 +350,12 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None):
             print("Define a small verifiable slice." if row["new_project"] else
                   "Trace the affected entry point and record baseline behavior and test results.")
             print("Initial state:", row["baseline"])
-        if history[-1]["type"] == "verified":
-            print("Previous check:", json.dumps(history[-1]))
+        last_handoff = next((entry for entry in reversed(history)
+                             if entry["type"] in ("handoff", "verified")), None)
+        if phase == "implement":
+            print("Inspect the current checkout for partial changes before editing.")
+            if last_handoff and last_handoff["type"] == "verified":
+                print("Previous check:", json.dumps(last_handoff))
         print("Return one JSON object without Markdown. Replace examples with evidence. "
               "Use empty arrays where there are no entries.")
         print("Return a JSON file:", json.dumps(dict(schema_version=1, attempt=token,
