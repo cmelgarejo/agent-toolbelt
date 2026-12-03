@@ -64,7 +64,7 @@ def run(render):
         if name == "resume":
             inputs = sub.add_mutually_exclusive_group()
             inputs.add_argument("--result", type=Path)
-            inputs.add_argument("--harness", choices=("codex", "pi", "claude", "opencode", "gemini", "grok"),
+            inputs.add_argument("--harness", choices=("codex", "pi", "claude", "opencode", "gemini", "agy", "grok"),
                                 help="Run one phase and submit its structured handoff")
         else:
             sub.add_argument("--events", action="store_true")
@@ -141,6 +141,34 @@ def handoff_context(history):
             for entry in (latest[phase] for phase in HANDOFF_FIELDS if phase in latest)]
 
 
+def opencode_answer(stdout):
+    """Extract the final assistant step from OpenCode's JSONL output."""
+    parts = []
+    for number, line in enumerate(stdout.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"OpenCode: invalid JSONL event at line {number}") from error
+        if not isinstance(event, dict):
+            raise ValueError(f"OpenCode: expected a JSON object at line {number}")
+        kind = event.get("type")
+        if kind == "error":
+            raise ValueError(f"OpenCode reported an error event at line {number}")
+        if kind in ("step_start", "tool_use"):
+            parts.clear()
+        elif kind == "text":
+            part = event.get("part")
+            if not isinstance(part, dict) or not isinstance(part.get("text"), str):
+                raise ValueError(f"OpenCode: invalid text event at line {number}")
+            parts.append(part["text"])
+    answer = "".join(parts)
+    if not answer.strip():
+        raise ValueError("OpenCode returned no final assistant text")
+    return answer
+
+
 def launch_harness(name, prompt, repo, phase):
     """Capture only the harness's final answer; keep diagnostics on stderr."""
     with tempfile.TemporaryDirectory(prefix="toolbelt-") as directory:
@@ -154,8 +182,9 @@ def launch_harness(name, prompt, repo, phase):
         else:
             command = {
                 "claude": ["claude", "-p", "--output-format", "text", prompt],
-                "opencode": ["opencode", "run", prompt],
+                "opencode": ["opencode", "run", "--format", "json", prompt],
                 "gemini": ["gemini", "--output-format", "text", "-p", prompt],
+                "agy": ["agy", "-p", prompt, "--output-format", "json"],
                 "grok": ["grok", "-p", prompt],
             }[name]
             prompt = ""
@@ -164,6 +193,18 @@ def launch_harness(name, prompt, repo, phase):
         if process.returncode != 0:
             raise ValueError(f"{name} exited with code {process.returncode}")
         answer = output.read_text(encoding="utf-8") if name == "codex" else process.stdout
+        if name == "opencode":
+            answer = opencode_answer(answer)
+        if name == "agy":
+            try:
+                result = json.loads(answer)
+            except json.JSONDecodeError as error:
+                raise ValueError("agy returned invalid JSON output") from error
+            if not isinstance(result, dict) or result.get("status") != "SUCCESS":
+                raise ValueError("agy did not report a successful run")
+            answer = result.get("response")
+            if not isinstance(answer, str) or not answer.strip():
+                raise ValueError("agy returned no final response")
         lines = answer.strip().splitlines()
         if len(lines) >= 3 and lines[0] in ("```json", "```") and lines[-1] == "```":
             answer = "\n".join(lines[1:-1])
@@ -243,7 +284,12 @@ def dispatch(db, args, render, home, raw=None):
         return 0
     if raw is None:
         raw = args.result.read_text(encoding="utf-8")
-    result = json.loads(raw)
+    try:
+        result = json.loads(raw)
+    except json.JSONDecodeError as error:
+        if not args.harness:
+            raise
+        raise ValueError(f"{args.harness} returned an invalid handoff: {error}") from error
     if not isinstance(result, dict) or result.get("attempt") != token:
         raise ValueError("Result belongs to a different run, phase or attempt")
     summary = result.get("summary")
