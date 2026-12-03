@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -18,12 +19,15 @@ class WorkflowTest(unittest.TestCase):
         self.repo = self.root / "project"
         self.repo.mkdir()
         self.file = self.root / "handoff.json"
+        self.env = dict(os.environ, TOOLBELT_HOME=str(self.root / "state"),
+                        PYTHONDONTWRITEBYTECODE="1")
 
     def cli(self, *args, code=0):
         proc = subprocess.run([sys.executable, CLI, *args], cwd=self.repo,
-                              env=dict(os.environ, TOOLBELT_HOME=str(self.root / "state")),
+                              env=self.env,
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, code, proc.stderr)
+        self.stderr = proc.stderr
         return proc.stdout.strip()
 
     def submit(self, summary, code=0):
@@ -73,6 +77,95 @@ class WorkflowTest(unittest.TestCase):
         for phase in ("implement", "verify"):
             self.assertIn(self.file.read_text(), self.cli(phase, "Hello", "--handoff", self.file))
             self.cli(phase, "Hello", code=2)
+
+    def prepare_automated_run(self):
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        self.env["PATH"] = str(bin_dir) + os.pathsep + self.env["PATH"]
+        script = bin_dir / "harness.py"
+        script.write_text("""import json
+from pathlib import Path
+import sys
+
+name = sys.argv[1]
+prompt = sys.stdin.read() if name == "pi" else sys.argv[3 if name == "agy" else 5]
+result = json.loads(prompt.split("Return a JSON file: ", 1)[1].splitlines()[0])
+phase = result["attempt"].rsplit("/", 1)[-1]
+mode = Path(sys.argv[0]).with_name("mode").read_text()
+if name == "opencode" and mode == "exit":
+    sys.exit(7)
+if name == "opencode" and mode == "invalid":
+    result["changed_paths"] = "invalid"
+elif phase == "implement":
+    Path("answer").write_text("wrong\\n" if mode == "reject" else "ready\\n")
+    result["changed_paths"] = ["answer"]
+elif phase == "verify":
+    result["verdict"] = "pass"
+result["summary"] = f"{name} handled {phase}"
+answer = json.dumps(result)
+if name == "agy":
+    answer = json.dumps({"status": "SUCCESS", "response": answer})
+elif name == "opencode":
+    answer = json.dumps({"type": "text", "part": {"text": answer}})
+print(answer)
+""")
+        for harness in ("agy", "opencode", "pi"):
+            launcher = bin_dir / harness
+            launcher.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} "
+                                f"{shlex.quote(str(script))} {harness} \"$@\"\n")
+            launcher.chmod(0o755)
+        self.mode = bin_dir / "mode"
+        self.mode.write_text("normal")
+        (self.repo / "answer").write_text("before\n")
+        self.check = "grep -qx ready answer"
+        self.run_id = self.cli("start", "Write answer", "--criterion", "answer contains ready",
+                               "--check", self.check)
+
+    def automate(self, implement="opencode", code=0):
+        return self.cli("run", self.run_id, "--explore", "agy", "--implement", implement,
+                        "--verify", "pi", code=code)
+
+    def events(self):
+        return list(map(json.loads, self.cli("status", self.run_id, "--events").splitlines()))
+
+    def test_run_completes_and_is_idempotent(self):
+        self.prepare_automated_run()
+        self.assertEqual(subprocess.run(self.check, cwd=self.repo, shell=True).returncode, 1)
+        self.assertEqual(self.automate().splitlines(), ["implement", "verify", "completed"])
+        events = self.events()
+        self.assertEqual([e["summary"] for e in events if e["type"] == "handoff"],
+                         ["agy handled explore", "opencode handled implement", "pi handled verify"])
+        self.assertEqual(events[-1]["exit_code"], 0)
+        self.assertEqual(events[-1]["before"], events[-1]["after"])
+        self.assertEqual(self.automate(), "completed")
+        self.assertEqual(self.events(), events)
+
+    def test_run_resumes_after_failed_handoffs_with_a_different_harness(self):
+        self.prepare_automated_run()
+        for mode, diagnostic in (("exit", "opencode exited with code 7"),
+                                 ("invalid", "Invalid implement handoff field: changed_paths")):
+            self.mode.write_text(mode)
+            self.automate(code=2)
+            self.assertIn(f"implement (opencode): {diagnostic}", self.stderr)
+            self.assertEqual([e["type"] for e in self.events()], ["started", "handoff"])
+            self.assertEqual(json.loads(self.cli("status", self.run_id))["phase"], "implement")
+        self.assertEqual(self.automate(implement="pi").splitlines(), ["verify", "completed"])
+        self.assertEqual([e["summary"] for e in self.events() if e["type"] == "handoff"],
+                         ["agy handled explore", "pi handled implement", "pi handled verify"])
+
+    def test_run_stops_at_implementation_after_verification_failure(self):
+        self.prepare_automated_run()
+        self.mode.write_text("reject")
+        self.assertEqual(self.automate(code=1).splitlines(), ["implement", "verify", "implement"])
+        self.assertIn("verification failed", self.stderr)
+        failed = self.events()[-1]
+        self.assertEqual((failed["exit_code"], failed["next"]), (1, "implement"))
+        self.mode.write_text("normal")
+        self.assertEqual(self.automate().splitlines(), ["verify", "completed"])
+        events = self.events()
+        self.assertEqual([e["phase"] for e in events if e["type"] == "handoff"],
+                         ["explore", "implement", "verify", "implement", "verify"])
+        self.assertEqual(events[-1]["next"], "completed")
 
 
 class OpenCodeOutputTest(unittest.TestCase):

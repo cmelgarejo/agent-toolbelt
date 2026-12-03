@@ -16,11 +16,11 @@ def render(phase, task, previous=None):
 
 
 def main():
-    if sys.argv[1:2] in (["start"], ["status"], ["resume"]):
+    if len(sys.argv) > 1 and sys.argv[1] in ("start", "status", "resume", "run"):
         from workflow import run
         return run(render)
-    parser = argparse.ArgumentParser(description=__doc__,
-        epilog="Persistent workflows: start, status, resume (use COMMAND --help).")
+    parser = argparse.ArgumentParser(prog="atb", description=__doc__,
+        epilog="Persistent workflows: start, status, resume, run (use COMMAND --help).")
     parser.add_argument("phase", choices=PHASES)
     parser.add_argument("task")
     parser.add_argument("--handoff", type=Path)
