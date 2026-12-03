@@ -21,7 +21,7 @@ class WorkflowTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.repo = self.root / "project"
         self.repo.mkdir()
-        (self.repo / "atb.config").touch()
+        (self.repo / "atb.toml").touch()
         self.file = self.root / "handoff.json"
         self.env = dict(os.environ, TOOLBELT_HOME=str(self.root / "state"),
                         PYTHONDONTWRITEBYTECODE="1")
@@ -229,14 +229,14 @@ print(answer)
         self.assertEqual(started, finished)
 
 
-    @unittest.skipUnless(sys.version_info >= (3, 11), "atb.config requires tomllib")
+    @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
     def test_phase_skills_in_manual_and_automated_prompts(self):
         self.prepare_automated_run()
         ux = self.repo / "UX.md"
         ux.write_text("UX skill instructions")
         concise = self.root / "concise.md"
         concise.write_text("Concise skill instructions")
-        (self.repo / "atb.config").write_text(
+        (self.repo / "atb.toml").write_text(
             '[skills]\nimpeccable = "UX.md"\n'
             f'caveman = {json.dumps(str(concise))}\n'
             '[phase_skills]\nimplement = ["impeccable", "caveman"]\n'
@@ -257,10 +257,10 @@ print(answer)
             [],
         ])
 
-    @unittest.skipUnless(sys.version_info >= (3, 11), "atb.config requires tomllib")
+    @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
     def test_invalid_skill_configuration_leaves_phase_pending(self):
         self.prepare_automated_run()
-        config = self.repo / "atb.config"
+        config = self.repo / "atb.toml"
         config.write_text('[phase_skills]\nexplore = ["missing"]\n')
         self.automate(code=2)
         self.assertIn("declared skills", self.stderr)
@@ -273,7 +273,7 @@ print(answer)
         self.assertEqual(json.loads(self.cli("status", self.run_id))["phase"], "explore")
 
 
-@unittest.skipUnless(sys.version_info >= (3, 11), "atb.config requires tomllib")
+@unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
 class OnlineSkillTest(unittest.TestCase):
     def test_defaults_overrides_and_disabling(self):
         from unittest.mock import patch
@@ -281,7 +281,7 @@ class OnlineSkillTest(unittest.TestCase):
 
         phases = ("explore", "implement", "verify")
         with tempfile.TemporaryDirectory() as directory:
-            config = Path(directory) / "atb.config"
+            config = Path(directory) / "atb.toml"
             with patch("skill_config.read_remote", return_value=b"# A skill") as download:
                 self.assertEqual(
                     [skill.name for skill in load_phase_skills(directory, "explore", phases)], ["pstack"]

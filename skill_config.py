@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 
 
-DEFAULT_CONFIG = Path(__file__).with_name("atb.config")
+DEFAULT_CONFIG = Path(__file__).with_name("atb.toml")
 MAX_REMOTE_BYTES = 256 * 1024
 
 
@@ -44,7 +44,7 @@ class PhaseSkill(NamedTuple):
 
 def load_phase_skills(repo, phase, phases):
     repo = Path(repo)
-    config_path = repo / "atb.config"
+    config_path = repo / "atb.toml"
     try:
         config_file = config_path.open("rb")
     except FileNotFoundError:
@@ -55,7 +55,7 @@ def load_phase_skills(repo, phase, phases):
         try:
             import tomllib
         except ImportError as error:
-            raise ValueError("Reading atb.config requires Python 3.11 or later") from error
+            raise ValueError("Reading atb.toml requires Python 3.11 or later") from error
         try:
             config = tomllib.load(config_file)
         except ValueError as error:

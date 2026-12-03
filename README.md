@@ -86,9 +86,9 @@ The script tests the latest `main` from `origin` in a detached worktree. It runs
 
 ## Add skills to workflow phases
 
-Toolbelt ships with an `atb.config` file in TOML format. It uses Pstack's Poteto Mode in `explore` and `verify`, and Impeccable and Caveman in `implement`. Toolbelt downloads their Markdown from pinned upstream Git revisions when it prepares a phase prompt.
+Toolbelt ships with an `atb.toml` file in TOML format. It uses Pstack's Poteto Mode in `explore` and `verify`, and Impeccable and Caveman in `implement`. Toolbelt downloads their Markdown from pinned upstream Git revisions when it prepares a phase prompt.
 
-To customize a project, copy the bundled `atb.config` to the root of the target checkout and edit it. The project file replaces the bundled file. This example mixes an HTTPS URL and a local Markdown file.
+To customize a project, copy the bundled `atb.toml` to the root of the target checkout and edit it. The project file replaces the bundled file. This example mixes an HTTPS URL and a local Markdown file.
 
 ```toml
 [skills]
@@ -101,6 +101,6 @@ implement = ["impeccable", "caveman"]
 verify = ["team-review"]
 ```
 
-Set a skill to `false` to disable it. To remove a skill, delete its entry and its references in `[phase_skills]`. An empty project `atb.config` disables all skills. Local paths can be relative to the config file, absolute, or start with `~/`.
+Set a skill to `false` to disable it. To remove a skill, delete its entry and its references in `[phase_skills]`. An empty project `atb.toml` disables all skills. Local paths can be relative to the config file, absolute, or start with `~/`.
 
 Toolbelt includes selected Markdown in prompts from `atb resume`, `atb resume --harness`, and `atb run`. It reads only the selected Markdown file. Skills that depend on scripts or sibling files need those installed separately. A download or file error stops prompt preparation and leaves the phase pending. Automated attempts record the selected names, paths or URLs, and SHA-256 fingerprints in `atb status <run-id> --events`. Retries read the current configuration and skill content. Harness defaults continue to use `.toolbelt-harnesses.json`.
