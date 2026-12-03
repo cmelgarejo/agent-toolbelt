@@ -65,3 +65,9 @@ Submit the repair result, then a fresh verification result. A stale result is re
 State lives in SQLite under `~/.local/state/agent-toolbelt`. Set `TOOLBELT_HOME` outside the target project to override. Sessions share the same state directory and checkout. The fingerprint covers tracked and nonignored untracked working files, modes and symlink targets. In a directory without Git it covers regular files and symlinks. Keep generated test artifacts ignored or outside the project. The command should be safe to rerun after interruption.
 
 Run the example recovery and compatibility tests with `python3 -m unittest test_workflow`.
+
+### Test the full harness workflow on macOS
+
+Install and authenticate Antigravity (`agy`), OpenCode, Pi, and Codex. From the repository root, run `./scripts/test-atb-mac.sh`. Set `ATB_REPO` to the clone path when invoking the script from another directory.
+
+The script tests the latest `main` from `origin` in a detached worktree. It runs Antigravity, OpenCode, and Pi in sequence, then forces an OpenCode failure and resumes the same run with Codex and Pi. It prints the path to the worktree and event logs.
