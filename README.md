@@ -52,6 +52,17 @@ atb report "$RUN" > run-report.md
 
 Use the same `TOOLBELT_HOME` as the original run. The Markdown report shows the current phase, how to resume, the branch and worktree, handoffs, check results, time and token usage, and any documentation the run produced. It also works with runs created before the report command was added.
 
+### Browse runs in the terminal
+
+```sh
+atb tui
+atb tui --all
+```
+
+Run `atb tui` in an interactive terminal with Python curses support. It opens the current project's runs. Use `--repo` for another checkout or `--all` for every project in the same state directory. Move with the arrow keys or `j` and `k`, press Enter for the report, and press Esc to go back. Use `r` to refresh and `q` to quit.
+
+The browser reads saved state. Use `atb resume` to continue a run or `atb pr` to prepare its changes for publication.
+
 ### Find runs and publish a draft PR
 
 ```sh
