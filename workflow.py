@@ -290,11 +290,20 @@ def launch_harness(name, prompt, repo, phase, metrics=None):
             }[name]
             prompt = ""
         process = subprocess.run(command, cwd=repo, input=prompt, text=True,
-                                 stdout=subprocess.PIPE, check=False)
+                                 stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE if name == "pi" else None, check=False)
         if metrics is not None:
             metrics["tokens"] = token_counts(name, process.stdout)
         if process.returncode != 0:
-            raise ValueError(f"{name} exited with code {process.returncode}")
+            diagnostic = f"{name} exited with code {process.returncode}"
+            if name == "pi" and process.stderr:
+                # Node prints the source line with an exception, which can be an entire bundle.
+                lines = [line.strip() for line in process.stderr.splitlines()]
+                details = [line for line in lines if line and len(line) <= 400
+                           and not line.startswith("at ") and set(line) != {"^"}]
+                if details:
+                    diagnostic += ": " + " | ".join(details[-3:])
+            raise ValueError(diagnostic)
         answer = output.read_text(encoding="utf-8") if name == "codex" else process.stdout
         if name == "opencode":
             answer = opencode_answer(answer)
