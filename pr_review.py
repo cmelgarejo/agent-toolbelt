@@ -42,43 +42,85 @@ def pr_metadata(repo, target, number):
     return metadata
 
 
+def git_bytes(repo, *args, env, input=None):
+    result = subprocess.run(["git", *args], cwd=repo, env=env, input=input, capture_output=True)
+    if result.returncode:
+        raise ValueError(result.stderr.decode("utf-8", "replace").strip()
+                         or f"git {args[0]} exited with code {result.returncode}")
+    return result.stdout
+
+
+def fetch_changed_blobs(repo, changes, env):
+    # Raw, NUL-delimited records alternate between object metadata and a path.
+    records = changes.rstrip(b"\0").split(b"\0")
+    blobs = set()
+    for record in records[::2]:
+        if not record:
+            continue
+        old_mode, new_mode, old_oid, new_oid, _ = record[1:].split()
+        for mode, oid in ((old_mode, old_oid), (new_mode, new_oid)):
+            if mode in (b"100644", b"100755", b"120000"):
+                blobs.add(oid)
+    if blobs:
+        data = b"\n".join(sorted(blobs)) + b"\n"
+        # Let the source clone's configured promisor remote retrieve omitted blobs.
+        result = git_bytes(repo, "cat-file", "--batch-check=%(objecttype)", env=env, input=data)
+        if result.splitlines() != [b"blob"] * len(blobs):
+            raise ValueError("Some changed file blobs are missing from the source clone")
+
+
 def pinned_diff(repo, metadata):
     base, head = (metadata[side]["sha"] for side in ("base", "head"))
+    env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull)
     missing = []
     for revision in dict.fromkeys((base, head)):
         check = subprocess.run(["git", "cat-file", "-e", f"{revision}^{{commit}}"],
-                               cwd=repo, capture_output=True)
+                               cwd=repo, capture_output=True, env=env)
         if check.returncode:
             missing.append(revision)
     if missing:
-        git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--", "origin", *missing)
+        git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--", "origin", *missing,
+            env=env)
     try:
-        ancestor = git(repo, "merge-base", base, head)
+        ancestor = git(repo, "merge-base", base, head, env=env)
     except ValueError:
-        if git(repo, "rev-parse", "--is-shallow-repository") != "true":
+        if git(repo, "rev-parse", "--is-shallow-repository", env=env) != "true":
             raise
         git(repo, "fetch", "--unshallow", "--no-tags", "--no-write-fetch-head",
-            "--refmap=", "--", "origin", *dict.fromkeys((base, head)))
-        ancestor = git(repo, "merge-base", base, head)
+            "--refmap=", "--", "origin", *dict.fromkeys((base, head)), env=env)
+        ancestor = git(repo, "merge-base", base, head, env=env)
 
-    objects = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env.update(GIT_ATTR_NOSYSTEM="1", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    objects = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects", env=env)
+    diff_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    diff_env.update(GIT_ATTR_NOSYSTEM="1", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     with TemporaryDirectory(prefix="atb-diff-") as directory:
         neutral = Path(directory)
-        git(neutral, "init", "--quiet", "--bare", "--template=", env=env)
-        (neutral / "objects/info/alternates").write_text(objects + "\n", encoding="utf-8")
+        git(neutral, "init", "--quiet", "--bare", "--template=", env=diff_env)
+        (neutral / "objects/info/alternates").write_bytes(os.fsencode(objects) + b"\n")
         common = ("-c", f"core.attributesFile={os.devnull}", "diff", "--ignore-submodules=none")
-        paths = set(git(neutral, *common, "--no-renames", "--name-only", "-z",
-                        ancestor, head, "--", env=env).split("\0"))
-        paths.discard("")
-        diff = git(neutral, *common, "--no-ext-diff", "--no-textconv", "--no-color",
-                   "--submodule=short", "--find-renames", ancestor, head, "--", env=env)
-    if not paths or not diff:
+        names = git_bytes(neutral, *common, "--no-renames", "--name-only", "-z",
+                          ancestor, head, "--", env=diff_env)
+        paths = {os.fsdecode(name) for name in names.split(b"\0") if name}
+        if not paths:
+            raise ValueError("The pinned pull request diff is empty")
+        changes = git_bytes(neutral, *common, "--raw", "--no-abbrev", "--no-renames", "-z",
+                            ancestor, head, "--", env=diff_env)
+        fetch_changed_blobs(repo, changes, env)
+        patch = git_bytes(neutral, *common, "--no-ext-diff", "--no-textconv", "--no-color",
+                          "--submodule=short", "--find-renames", ancestor, head, "--", env=diff_env)
+    if not patch:
         raise ValueError("The pinned pull request diff is empty")
-    if len(diff.encode("utf-8")) > MAX_DIFF_BYTES:
+    if len(patch) > MAX_DIFF_BYTES:
         raise ValueError("The pull request diff exceeds 96 KiB. Split it before requesting a review.")
-    return diff, paths
+    return patch, paths
+
+
+def format_patch(patch):
+    text = patch.decode("utf-8", "surrogateescape")
+    if any(char == "\r" or 0xDC80 <= ord(char) <= 0xDCFF for char in text):
+        return (r"Exact pull request diff (JSON string; \r marks CR and \udcXX marks byte 0xXX):" + "\n"
+                + json.dumps(text))
+    return f"Exact pull request diff:\n{text}"
 
 
 def linked_run(home, target, metadata):
@@ -157,7 +199,7 @@ def render_review(metadata, review, harness):
     return "\n".join(lines)
 
 
-def run_pr_review(args, home, launch_harness, harnesses):
+def run_pr_review(args, home, launch_harness):
     repo = args.repo.resolve(strict=True)
     target = github_repo(git(repo, "remote", "get-url", "origin"))
     metadata = pr_metadata(repo, target, args.number)
@@ -165,9 +207,12 @@ def run_pr_review(args, home, launch_harness, harnesses):
     author, criteria = linked_run(home, target, metadata)
     harness = args.harness
     if harness is None:
-        candidates = dict.fromkeys(("codex", "pi", "opencode", "agy", *harnesses))
+        candidates = ("codex", "pi")
         harness = next((name for name in candidates if name != author and shutil.which(name)), None)
-        harness = harness or ("codex" if author is None else author)
+        harness = harness or (author if author in candidates else "codex")
+    if harness not in ("codex", "pi"):
+        print(f"atb: {harness} controls its own tools. Use Codex or Pi to disable tools for PR review.",
+              file=sys.stderr)
     if author == harness:
         print(f"atb: {harness} also implemented this run. Use --harness for an independent reviewer.",
               file=sys.stderr)
@@ -186,14 +231,14 @@ def run_pr_review(args, home, launch_harness, harnesses):
         "Return this JSON shape without Markdown fences.\n"
         f"{json.dumps(REVIEW_SCHEMA)}\n\n"
         f"PR request and criteria (JSON):\n{json.dumps(request)}\n\n"
-        f"Exact pull request diff:\n{diff}\n"
+        f"{format_patch(diff)}\n"
     )
     if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
         raise ValueError("The review input exceeds 120 KiB. Shorten the PR description or split the change.")
     with TemporaryDirectory(prefix="atb-review-") as directory:
         neutral = Path(directory)
         git(neutral, "init", "--quiet", "--template=")
-        answer = launch_harness(harness, prompt, neutral, "review")
+        answer = launch_harness(harness, prompt, neutral, "review", diff_only=True)
     review = validate_review(answer, paths)
     print(render_review(metadata, review, harness))
     return int(review["verdict"] == "request_changes")

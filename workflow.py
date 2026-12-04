@@ -140,7 +140,7 @@ def run(render):
     home = Path(os.environ.get("TOOLBELT_HOME", "~/.local/state/agent-toolbelt")).expanduser().resolve()
     try:
         if args.action == "pr-review":
-            return run_pr_review(args, home, launch_harness, HARNESSES)
+            return run_pr_review(args, home, launch_harness)
         if args.action == "doctor":
             repo = args.repo.resolve(strict=True)
             if not repo.is_dir():
@@ -308,16 +308,20 @@ def opencode_answer(stdout):
     return answer
 
 
-def launch_harness(name, prompt, repo, phase, metrics=None):
+def launch_harness(name, prompt, repo, phase, metrics=None, diff_only=False):
     """Capture only the harness's final answer; keep diagnostics on stderr."""
     with tempfile.TemporaryDirectory(prefix="toolbelt-") as directory:
         output = Path(directory) / "handoff.json"
         if name == "codex":
             sandbox = "workspace-write" if phase == "implement" else "read-only"
-            command = ["codex", "exec", "--sandbox", sandbox,
-                       "--output-last-message", str(output), "--json", "-"]
+            command = ["codex", "exec", "--sandbox", sandbox]
+            if diff_only:
+                command += ["--ignore-user-config", "--disable", "shell_tool", "-c", 'web_search="disabled"']
+            command += ["--output-last-message", str(output), "--json", "-"]
         elif name == "pi":
             command = ["pi", "--mode", "json", "--print"]
+            if diff_only:
+                command += ["--no-tools", "--no-extensions", "--no-skills", "--no-prompt-templates"]
         else:
             command = {
                 "claude": ["claude", "-p", "--output-format", "text", prompt],
