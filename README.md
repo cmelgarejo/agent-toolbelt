@@ -13,6 +13,14 @@ atb sdlc "Add a health endpoint for the worker" --check 'python3 -m unittest'
 
 Use your project's test command in `--check`. Toolbelt prints a run ID when it starts. Use `atb status <run-id>` to check progress and `atb resume <run-id>` to continue from the pending phase. Use `atb resume <run-id> --prompt` to print a pending agent prompt for manual execution.
 
+### Check your local setup
+
+```sh
+atb doctor --harness agy --harness opencode --harness pi --harness codex
+```
+
+`atb doctor` checks Python and runs Git and each selected harness with `--version`. Omit the harness flags to check the project's configured harnesses and the Codex default for unconfigured phases. Use `--repo` to check another checkout. If you check Pi, the command also shows the Node version on your PATH for troubleshooting. The probes test startup. Provider authentication is checked when an agent runs.
+
 ### Run in an isolated Git worktree
 
 ```sh
@@ -34,6 +42,15 @@ Use `atb status <run-id>` to find the branch and path. Resume with the same `TOO
 | `document` | An agent uses the diff and phase evidence to write up the change. | Markdown in the final handoff. |
 
 Find the documentation handoff's log ID in `atb status <run-id> --events` and read it with `atb status <run-id> --log <log-id>`. Commit and publish the changes when you're ready.
+
+### Read or export a run report
+
+```sh
+atb report "$RUN"
+atb report "$RUN" > run-report.md
+```
+
+Use the same `TOOLBELT_HOME` as the original run. The Markdown report shows the current phase, how to resume, the branch and worktree, handoffs, check results, time and token usage, and any documentation the run produced. It also works with runs created before the report command was added.
 
 ### Inspect duration and token usage
 

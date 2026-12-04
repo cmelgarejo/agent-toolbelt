@@ -388,6 +388,13 @@ print(answer)
         self.assertEqual(git(worktree, "branch", "--show-current"), f"atb/{self.run_id}")
         self.assertFalse((worktree / "notes").exists())
 
+        report = self.cli("report", self.run_id)
+        self.assertIn("**implement**", report)
+        self.assertIn(f"atb resume {self.run_id}", report)
+        self.assertIn("Interrupted by user", report)
+        self.assertIn(str(worktree), report)
+        self.assertIn(f"atb/{self.run_id}", report)
+
         self.mode.write_text("recover")
         self.assertEqual(self.cli("run", self.run_id, "--implement", "pi").splitlines(),
                          ["test", "review", "document", "completed"])
@@ -407,6 +414,12 @@ print(answer)
         self.assertIsNone(metrics["test"]["tokens"])
         self.assertIsNone(metrics["plan"]["tokens"])
         self.assertTrue(all(m["duration_ms"] >= 0 for m in metrics.values()))
+        report = self.cli("report", self.run_id)
+        self.assertIn("**completed**", report)
+        self.assertIn("**test**: pass, exit 0", report)
+        self.assertIn("input: 7, output: 2, total: 9", report)
+        self.assertIn("## Documentation\n\n# Changed answer", report)
+        self.assertNotIn(f"atb resume {self.run_id}", report)
 
     def test_failed_recipe_setup_removes_the_new_worktree_and_branch(self):
         subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
@@ -421,6 +434,42 @@ print(answer)
         branches = subprocess.check_output(["git", "branch", "--list", "atb/*"],
                                           cwd=self.repo, text=True)
         self.assertEqual(branches, "")
+
+
+    def test_report_reads_legacy_runs_without_phase_metrics(self):
+        self.run_id = self.cli("start", "Legacy request", "--criterion", "Evidence", "--check", "true")
+        self.submit("Legacy exploration")
+        report = self.cli("report", self.run_id)
+        self.assertIn("Legacy request", report)
+        self.assertIn("Legacy exploration", report)
+        self.assertNotIn("Phase metrics", report)
+        self.cli("report", "missing", code=2)
+        self.assertIn("Unknown run missing", self.stderr)
+
+    def test_doctor_checks_harness_startup_and_reports_node_without_starting_a_run(self):
+        bin_dir = self.root / "doctor-bin"
+        bin_dir.mkdir()
+        self.env["PATH"] = str(bin_dir)
+        for name, body in {
+            "git": "printf 'git version 2.52.0\n'",
+            "codex": "test \"$1\" = --version && printf 'codex 1.0\n'",
+            "pi": "test \"$1\" = --version && printf 'Pi 1.7.0\n'",
+            "node": "printf 'v24.0.0\n'",
+        }.items():
+            executable = bin_dir / name
+            executable.write_text(f"#!/bin/sh\n{body}\n")
+            executable.chmod(0o755)
+        (self.repo / "atb.toml").write_text('[harnesses]\nreview = "pi"\n')
+        self.assertIn("OK codex: codex 1.0", self.cli("doctor"))
+        self.assertIn("INFO Node on PATH: v24.0.0", self.cli("doctor", "--harness", "pi"))
+        output = self.cli("doctor", "--harness", "pi", "--harness", "agy", code=1)
+        self.assertIn("OK pi: Pi 1.7.0", output)
+        self.assertIn("FAIL agy: agy was not found on PATH", output)
+        self.assertNotIn("codex", output)
+        (bin_dir / "pi").write_text("#!/bin/sh\nprintf 'SyntaxError: invalid runtime\n' >&2\nexit 1\n")
+        output = self.cli("doctor", "--harness", "pi", code=1)
+        self.assertIn("FAIL pi: pi --version exited with code 1: SyntaxError: invalid runtime", output)
+        self.assertFalse((self.root / "state").exists())
 
 
 @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
