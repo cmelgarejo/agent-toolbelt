@@ -73,9 +73,9 @@ Review the preview before adding `--publish`. Publication requires Git push acce
 atb pr-review 42 --harness pi > pr-42-review.md
 ```
 
-Use an authenticated `gh` CLI and run the command from a clone whose `origin` points to the PR's GitHub repository. Toolbelt pins the base and head commits, prepares their diff, and sends it to the reviewer from a temporary directory. The target checkout stays on its current branch. The command writes Markdown locally. You decide whether to post any findings to GitHub.
+Use an authenticated `gh` CLI and run the command from a clone whose `origin` points to the PR's GitHub repository. Toolbelt pins the base and head commits and prepares the diff in a temporary bare repository. Local Git attributes and diff settings cannot hide text changes or submodule pointers. A shallow clone may fetch more history to find the common ancestor. The target checkout stays on its current branch. The command writes Markdown locally. You decide whether to post any findings to GitHub.
 
-The reviewer tries to disprove that the change meets the request. Each confirmed defect needs a severity, file and line, failing scenario, and evidence. Unconfirmed concerns go in a separate questions section. An approval must explain what the reviewer verified from the diff. Use repeatable `--criterion` flags to supply the acceptance criteria. For a PR tied to a local Toolbelt run, the reviewer can use that run's criteria and select an available harness different from the recorded implementer.
+The reviewer tries to disprove that the change meets the request. Each confirmed defect needs a severity, file and line, failing scenario, and evidence. Unconfirmed concerns go in a separate questions section. An approval must explain what the reviewer verified from the diff. Use repeatable `--criterion` flags to supply the acceptance criteria. When the PR head matches the commit recorded by `atb pr --publish`, the reviewer can reuse the saved criteria and select an available harness different from the recorded implementer.
 
 The command exits 0 for approval, 1 for requested changes, and 2 if it can't complete a review. It requires an open PR and rejects oversized diffs instead of reviewing a partial patch.
 

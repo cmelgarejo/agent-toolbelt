@@ -5,8 +5,8 @@ from pathlib import Path
 import subprocess
 
 
-def git(repo, *args):
-    result = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+def git(repo, *args, env=None):
+    result = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, env=env)
     if result.returncode:
         raise ValueError(result.stderr.strip() or f"git {args[0]} exited {result.returncode}")
     return result.stdout.rstrip("\n")

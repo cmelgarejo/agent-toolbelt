@@ -1,6 +1,7 @@
 """Review an immutable GitHub PR diff without checking out its code."""
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -51,11 +52,28 @@ def pinned_diff(repo, metadata):
             missing.append(revision)
     if missing:
         git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--", "origin", *missing)
-    ancestor = git(repo, "merge-base", base, head)
-    paths = set(git(repo, "diff", "--no-renames", "--name-only", "-z", ancestor, head, "--").split("\0"))
-    paths.discard("")
-    diff = git(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
-               "--find-renames", ancestor, head, "--")
+    try:
+        ancestor = git(repo, "merge-base", base, head)
+    except ValueError:
+        if git(repo, "rev-parse", "--is-shallow-repository") != "true":
+            raise
+        git(repo, "fetch", "--unshallow", "--no-tags", "--no-write-fetch-head",
+            "--refmap=", "--", "origin", *dict.fromkeys((base, head)))
+        ancestor = git(repo, "merge-base", base, head)
+
+    objects = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_ATTR_NOSYSTEM="1", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    with TemporaryDirectory(prefix="atb-diff-") as directory:
+        neutral = Path(directory)
+        git(neutral, "init", "--quiet", "--bare", "--template=", env=env)
+        (neutral / "objects/info/alternates").write_text(objects + "\n", encoding="utf-8")
+        common = ("-c", f"core.attributesFile={os.devnull}", "diff", "--ignore-submodules=none")
+        paths = set(git(neutral, *common, "--no-renames", "--name-only", "-z",
+                        ancestor, head, "--", env=env).split("\0"))
+        paths.discard("")
+        diff = git(neutral, *common, "--no-ext-diff", "--no-textconv", "--no-color",
+                   "--submodule=short", "--find-renames", ancestor, head, "--", env=env)
     if not paths or not diff:
         raise ValueError("The pinned pull request diff is empty")
     if len(diff.encode("utf-8")) > MAX_DIFF_BYTES:
@@ -63,7 +81,7 @@ def pinned_diff(repo, metadata):
     return diff, paths
 
 
-def linked_run(home, repo, target, metadata):
+def linked_run(home, target, metadata):
     head = metadata["head"]
     match = re.fullmatch(r"atb/([0-9a-f]{32})", head["ref"])
     head_repo = head.get("repo")
@@ -75,18 +93,13 @@ def linked_run(home, repo, target, metadata):
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
         row = db.execute("""
             SELECT runs.criteria, events.data FROM runs JOIN events ON events.task = runs.id
-            WHERE runs.id = ? AND events.kind = 'started'
+            WHERE runs.id = ? AND events.kind = 'publication_commit'
         """, (run,)).fetchone()
         if not row:
             return None, []
-        worktree = json.loads(row[1]).get("worktree")
-        if not worktree or worktree["branch"] != head["ref"]:
-            return None, []
-        if Path(worktree["source"]) != Path(git(repo, "rev-parse", "--show-toplevel")).resolve():
-            return None, []
-        ref = subprocess.run(["git", "rev-parse", "--verify", f"refs/heads/{head['ref']}"],
-                             cwd=repo, capture_output=True, text=True)
-        if ref.returncode or ref.stdout.strip() != head["sha"]:
+        publication = json.loads(row[1])
+        if (publication["target"].lower() != target.lower() or publication["branch"] != head["ref"]
+                or publication["commit"] != head["sha"]):
             return None, []
         attempts = db.execute("""SELECT data FROM events WHERE task = ? AND kind = 'attempt_finished'
                                  ORDER BY id DESC""", (run,))
@@ -119,7 +132,7 @@ def validate_review(answer, paths):
     for field in ("questions", "verified"):
         if not isinstance(review[field], list) or not all(map(text, review[field])):
             raise ValueError(f"Review {field} must be a list of nonempty strings")
-    if not review["verified"]:
+    if review["verdict"] == "approve" and not review["verified"]:
         raise ValueError("The reviewer must explain what it checked")
     expected = "request_changes" if findings else "approve"
     if review["verdict"] != expected:
@@ -139,7 +152,8 @@ def render_review(metadata, review, harness):
         lines.append("No confirmed defects in the reviewed diff.")
     if review["questions"]:
         lines += ["", "## Questions", "", *(f"- {question}" for question in review["questions"])]
-    lines += ["", "## Verified", "", *(f"- {item}" for item in review["verified"])]
+    if review["verified"]:
+        lines += ["", "## Verified", "", *(f"- {item}" for item in review["verified"])]
     return "\n".join(lines)
 
 
@@ -148,7 +162,7 @@ def run_pr_review(args, home, launch_harness, harnesses):
     target = github_repo(git(repo, "remote", "get-url", "origin"))
     metadata = pr_metadata(repo, target, args.number)
     diff, paths = pinned_diff(repo, metadata)
-    author, criteria = linked_run(home, repo, target, metadata)
+    author, criteria = linked_run(home, target, metadata)
     harness = args.harness
     if harness is None:
         candidates = dict.fromkeys(("codex", "pi", "opencode", "agy", *harnesses))
@@ -167,7 +181,8 @@ def run_pr_review(args, home, launch_harness, harnesses):
         "Report only defects you can prove from the diff. Each finding must identify a changed file, "
         "a positive line number, severity, a failing scenario, and code evidence. "
         "Put unconfirmed concerns in questions. Return request_changes if there are findings. "
-        "Otherwise approve and explain what you verified from the diff. Do not claim to have run tests. "
+        "Otherwise approve and explain what you verified from the diff. Flag opaque changes as questions. "
+        "Do not claim to have run tests. "
         "Return this JSON shape without Markdown fences.\n"
         f"{json.dumps(REVIEW_SCHEMA)}\n\n"
         f"PR request and criteria (JSON):\n{json.dumps(request)}\n\n"

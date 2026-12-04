@@ -575,6 +575,9 @@ else:
                              "https://github.com/owner/sandbox/pull/1")
             self.assertEqual(git(worktree, "rev-parse", "HEAD"), revision)
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+        publications = [e for e in self.events() if e["type"] == "publication_commit"]
+        self.assertEqual(len(publications), 1)
+        self.assertEqual(publications[0]["commit"], revision)
 
 
 @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")

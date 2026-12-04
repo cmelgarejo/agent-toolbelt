@@ -523,6 +523,19 @@ def list_runs(db, args):
     return 0
 
 
+def record_publication(db, task, commit, target, branch):
+    publication = dict(commit=commit, target=target.lower(), branch=branch)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        previous = db.execute("""SELECT data FROM events
+                                 WHERE task=? AND kind='publication_commit'""", (task,)).fetchone()
+        if previous:
+            if json.loads(previous[0]) != publication:
+                raise ValueError("This run already has a different recorded publication commit")
+        else:
+            event(db, task, "publication_commit", **publication)
+
+
 def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None):
     if args.action == "start":
         repo = args.repo.resolve(strict=True)
@@ -550,7 +563,8 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
                for r in db.execute("SELECT * FROM events WHERE task=? ORDER BY id", (task,))]
     recipe = history[0].get("recipe")
     if args.action == "pr":
-        return run_pr(run_status(row, history), args, home, snapshot)
+        return run_pr(run_status(row, history), args, home, snapshot,
+                      lambda commit, target, branch: record_publication(db, task, commit, target, branch))
     if args.action == "report":
         print(render_report(run_status(row, history)))
         return 0
