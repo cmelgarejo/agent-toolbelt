@@ -14,6 +14,8 @@ import time
 import uuid
 from pathlib import Path
 
+from diagnostics import compact_diagnostic, run_doctor
+from reporting import render_report
 from harness_metrics import pi_answer, token_counts
 from run_worktree import isolated_checkout
 from recipes import AGENT_PHASES, COMMAND_PHASES, QUALITY_CHECKS, RECIPES, resolve_recipe
@@ -79,6 +81,12 @@ def run(render):
         else:
             sub.add_argument("--events", action="store_true")
             sub.add_argument("--log", type=int)
+    report = commands.add_parser("report", help="Render a saved run as Markdown")
+    report.add_argument("id")
+    doctor = commands.add_parser("doctor", help="Check Python, Git, and harness startup")
+    doctor.add_argument("--repo", type=Path, default=Path.cwd(), help="Target checkout")
+    doctor.add_argument("--harness", action="append", choices=HARNESSES,
+                        help="Check this harness (repeatable)")
     auto = commands.add_parser("run", help="Run all pending phases of an existing run")
     auto.add_argument("id")
     for phase in HANDOFF_FIELDS:
@@ -116,6 +124,17 @@ def run(render):
         parser.error("--repairs cannot be negative")
     home = Path(os.environ.get("TOOLBELT_HOME", "~/.local/state/agent-toolbelt")).expanduser().resolve()
     try:
+        if args.action == "doctor":
+            repo = args.repo.resolve(strict=True)
+            if not repo.is_dir():
+                raise ValueError(f"Not a directory: {repo}")
+            harnesses = args.harness
+            if not harnesses:
+                if sys.version_info >= (3, 11):
+                    harnesses = project_harnesses(repo, args, {"harnesses": {}}).values()
+                else:
+                    harnesses = ("codex",)
+            return run_doctor(repo, tuple(dict.fromkeys(harnesses)))
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
         with sqlite3.connect(home / "runs.db") as db:
             db.row_factory = sqlite3.Row
@@ -297,12 +316,9 @@ def launch_harness(name, prompt, repo, phase, metrics=None):
         if process.returncode != 0:
             diagnostic = f"{name} exited with code {process.returncode}"
             if name == "pi" and process.stderr:
-                # Node prints the source line with an exception, which can be an entire bundle.
-                lines = [line.strip() for line in process.stderr.splitlines()]
-                details = [line for line in lines if line and len(line) <= 400
-                           and not line.startswith("at ") and set(line) != {"^"}]
-                if details:
-                    diagnostic += ": " + " | ".join(details[-3:])
+                detail = compact_diagnostic(process.stderr)
+                if detail:
+                    diagnostic += ": " + detail
             raise ValueError(diagnostic)
         answer = output.read_text(encoding="utf-8") if name == "codex" else process.stdout
         if name == "opencode":
@@ -451,6 +467,21 @@ def recipe_checks(db, row, recipe, token):
     return int(not passed)
 
 
+def run_status(row, history):
+    last_attempt = next((entry for entry in reversed(history)
+                         if entry["type"] in ("attempt_started", "attempt_finished")), None)
+    latest = history[-1]
+    stop_reason = latest.get("diagnostic")
+    if latest["type"] == "attempt_started":
+        stop_reason = "No outcome recorded. Confirm the harness has stopped before retrying."
+    elif latest["type"] == "verified" and latest["next"] == "implement":
+        stop_reason = "Verification failed. See the verified event for evidence."
+    return dict(dict(row), criteria=json.loads(row["criteria"]), baseline=json.loads(row["baseline"]),
+                history=history, last_attempt=last_attempt, stop_reason=stop_reason,
+                recipe=history[0].get("recipe"), worktree=history[0].get("worktree"),
+                phase_metrics=phase_metrics(history))
+
+
 def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None):
     if args.action == "start":
         repo = args.repo.resolve(strict=True)
@@ -477,6 +508,9 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
     history = [dict(id=r["id"], type=r["kind"], timestamp=r["timestamp"], **json.loads(r["data"]))
                for r in db.execute("SELECT * FROM events WHERE task=? ORDER BY id", (task,))]
     recipe = history[0].get("recipe")
+    if args.action == "report":
+        print(render_report(run_status(row, history)))
+        return 0
     if args.action == "status":
         if args.log is not None:
             log = db.execute("SELECT body FROM logs WHERE id=? AND task=?", (args.log, task)).fetchone()
@@ -487,19 +521,7 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
             for item in history:
                 print(json.dumps(dict(run=task, **item)))
         else:
-            last_attempt = next((entry for entry in reversed(history)
-                                 if entry["type"] in ("attempt_started", "attempt_finished")), None)
-            latest = history[-1]
-            stop_reason = latest.get("diagnostic")
-            if latest["type"] == "attempt_started":
-                stop_reason = "No outcome recorded. Confirm the harness has stopped before retrying."
-            elif latest["type"] == "verified" and latest["next"] == "implement":
-                stop_reason = "Verification failed. See the verified event for evidence."
-            print(json.dumps(dict(dict(row), criteria=json.loads(row["criteria"]),
-                                  baseline=json.loads(row["baseline"]), history=history,
-                                  last_attempt=last_attempt, stop_reason=stop_reason, recipe=recipe,
-                                  worktree=history[0].get("worktree"),
-                                  phase_metrics=phase_metrics(history)), indent=2))
+            print(json.dumps(run_status(row, history), indent=2))
         return 0
     if phase == "completed":
         if getattr(args, "result", None) or getattr(args, "harness", None) or raw is not None:
