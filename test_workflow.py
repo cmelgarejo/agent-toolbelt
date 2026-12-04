@@ -490,6 +490,27 @@ class OpenCodeOutputTest(unittest.TestCase):
 
 
 class HarnessUsageTest(unittest.TestCase):
+    def test_pi_startup_diagnostic_omits_the_bundled_source(self):
+        from unittest.mock import patch
+        from workflow import launch_harness
+
+        stderr = (
+            "file:///pi/dist/cli.js:47\n" + ("bundled_source;" * 5000) + "\n"
+            "SyntaxError: The requested module does not provide an export\n"
+            "    at ModuleJob.run (node:internal/modules/esm/module_job:220:21)\n"
+            "Node.js v20.20.2\n"
+        )
+        result = subprocess.CompletedProcess([], 1, "", stderr)
+        with patch("workflow.subprocess.run", return_value=result) as run:
+            with self.assertRaises(ValueError) as raised:
+                launch_harness("pi", "prompt", ".", "review")
+        diagnostic = str(raised.exception)
+        self.assertIn("pi exited with code 1", diagnostic)
+        self.assertIn("SyntaxError:", diagnostic)
+        self.assertIn("Node.js v20.20.2", diagnostic)
+        self.assertNotIn("bundled_source", diagnostic)
+        run.assert_called_once()
+
     def test_counts_completed_turns_without_guessing_totals(self):
         from harness_metrics import token_counts
 
