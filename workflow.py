@@ -17,6 +17,7 @@ from pathlib import Path
 from diagnostics import compact_diagnostic, run_doctor
 from reporting import render_report
 from publication import run_pr
+from pr_review import run_pr_review
 from harness_metrics import pi_answer, token_counts
 from run_worktree import isolated_checkout
 from recipes import AGENT_PHASES, COMMAND_PHASES, QUALITY_CHECKS, RECIPES, resolve_recipe
@@ -88,6 +89,11 @@ def run(render):
     publication.add_argument("id")
     publication.add_argument("--publish", action="store_true", help="Commit, push, and open a draft PR")
     publication.add_argument("--base", default="main", help="Target branch (default: main)")
+    reviewer = commands.add_parser("pr-review", help="Review a pinned GitHub PR diff")
+    reviewer.add_argument("number", type=int)
+    reviewer.add_argument("--repo", type=Path, default=Path.cwd(), help="Checkout with the GitHub origin")
+    reviewer.add_argument("--harness", choices=HARNESSES, help="Reviewer harness")
+    reviewer.add_argument("--criterion", action="append", default=[], help="Review criterion (repeatable)")
     listing = commands.add_parser("runs", help="List runs for a checkout")
     scope = listing.add_mutually_exclusive_group()
     scope.add_argument("--repo", type=Path, help="Target checkout (default: current checkout)")
@@ -133,6 +139,8 @@ def run(render):
         parser.error("--repairs cannot be negative")
     home = Path(os.environ.get("TOOLBELT_HOME", "~/.local/state/agent-toolbelt")).expanduser().resolve()
     try:
+        if args.action == "pr-review":
+            return run_pr_review(args, home, launch_harness, HARNESSES)
         if args.action == "doctor":
             repo = args.repo.resolve(strict=True)
             if not repo.is_dir():
