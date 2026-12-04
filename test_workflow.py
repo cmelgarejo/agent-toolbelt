@@ -127,7 +127,12 @@ answer = json.dumps(result)
 if name == "agy":
     answer = json.dumps({"status": "SUCCESS", "response": answer})
 elif name == "opencode":
+    print(json.dumps({"type": "step_finish", "part": {"tokens": {"input": 50, "output": 10}}}))
     answer = json.dumps({"type": "text", "part": {"text": answer}})
+elif name == "pi":
+    answer = json.dumps({"type": "message_end", "message": {"role": "assistant",
+                         "content": [{"type": "text", "text": answer}],
+                         "usage": {"input": 7, "output": 2, "totalTokens": 9}}})
 print(answer)
 """)
         for harness in ("agy", "opencode", "pi"):
@@ -338,6 +343,86 @@ print(answer)
         self.assertIn("quality checks failed", status["stop_reason"])
 
 
+    def test_worktree_survives_interruption_and_records_phase_metrics(self):
+        self.prepare_automated_run()
+
+        def git(repo, *args):
+            return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+        git(self.repo, "init", "-q")
+        git(self.repo, "add", "answer", "atb.toml")
+        git(self.repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "commit", "-qm", "Commit baseline")
+        (self.repo / "answer").write_text("local edit")
+        (self.repo / "notes").write_text("local untracked file")
+        original = git(self.repo, "status", "--porcelain")
+        original_branch = git(self.repo, "branch", "--show-current")
+        self.mode.write_text("interrupt")
+        ready = self.mode.with_name("ready")
+        command = [sys.executable, CLI, "sdlc", "Write answer", "--worktree",
+                   "--check", self.check, "--plan", "agy", "--implement", "opencode",
+                   "--review", "pi", "--document", "pi"]
+        with subprocess.Popen(command, cwd=self.repo, env=self.env, start_new_session=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists(), "implementation harness did not start")
+                os.killpg(process.pid, signal.SIGINT)
+                _, stderr = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 130, stderr)
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+
+        self.run_id = stderr.splitlines()[0].removeprefix("Run ")
+        status = json.loads(self.cli("status", self.run_id))
+        worktree = Path(status["worktree"]["path"])
+        self.assertEqual(status["phase"], "implement")
+        self.assertEqual(status["last_attempt"]["outcome"], "interrupted")
+        self.assertIsNone(status["last_attempt"]["tokens"])
+        self.assertGreaterEqual(status["last_attempt"]["duration_ms"], 0)
+        self.assertEqual(worktree, Path(status["repo"]))
+        self.assertEqual((worktree / "answer").read_text(), "partial")
+        self.assertEqual(git(worktree, "branch", "--show-current"), f"atb/{self.run_id}")
+        self.assertFalse((worktree / "notes").exists())
+
+        self.mode.write_text("recover")
+        self.assertEqual(self.cli("run", self.run_id, "--implement", "pi").splitlines(),
+                         ["test", "review", "document", "completed"])
+        status = json.loads(self.cli("status", self.run_id))
+        self.assertEqual(Path(status["worktree"]["path"]), worktree)
+        self.assertEqual((worktree / "answer").read_text(), "ready\n")
+        self.assertEqual(git(self.repo, "status", "--porcelain"), original)
+        self.assertEqual(git(self.repo, "branch", "--show-current"), original_branch)
+        self.assertEqual((self.repo / "answer").read_text(), "local edit")
+        events = self.events()
+        self.assertEqual([e["phase"] for e in events if e["type"] == "handoff"],
+                         ["plan", "implement", "review", "document"])
+        metrics = status["phase_metrics"]
+        self.assertEqual(metrics["implement"]["executions"], 2)
+        self.assertEqual(metrics["implement"]["token_reports"], 1)
+        self.assertEqual(metrics["implement"]["tokens"], {"input": 7, "output": 2, "total": 9})
+        self.assertIsNone(metrics["test"]["tokens"])
+        self.assertIsNone(metrics["plan"]["tokens"])
+        self.assertTrue(all(m["duration_ms"] >= 0 for m in metrics.values()))
+
+    def test_failed_recipe_setup_removes_the_new_worktree_and_branch(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        subprocess.run(["git", "add", "atb.toml"], cwd=self.repo, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "-qm", "Commit baseline"], cwd=self.repo, check=True)
+        self.cli("sdlc", "Missing test command", "--worktree", code=2)
+        self.assertIn("Configure [checks].test", self.stderr)
+        worktrees = subprocess.check_output(["git", "worktree", "list", "--porcelain"],
+                                           cwd=self.repo, text=True)
+        self.assertEqual(worktrees.count("worktree "), 1)
+        branches = subprocess.check_output(["git", "branch", "--list", "atb/*"],
+                                          cwd=self.repo, text=True)
+        self.assertEqual(branches, "")
+
+
 @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
 class OnlineSkillTest(unittest.TestCase):
     def test_defaults_overrides_and_disabling(self):
@@ -402,3 +487,42 @@ class OpenCodeOutputTest(unittest.TestCase):
                                 ("not an event", "invalid JSONL event at line 1")):
             with self.subTest(stdout=stdout), self.assertRaisesRegex(ValueError, message):
                 opencode_answer(stdout)
+
+
+class HarnessUsageTest(unittest.TestCase):
+    def test_counts_completed_turns_without_guessing_totals(self):
+        from harness_metrics import token_counts
+
+        codex = "\n".join(map(json.dumps, [
+            {"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 6,
+                                                  "cached_input_tokens": 10}},
+            {"type": "turn.completed", "usage": {"input_tokens": 30, "output_tokens": 4}},
+        ]))
+        self.assertEqual(token_counts("codex", codex), {"input": 130, "output": 10, "cache_read": 10})
+        self.assertIsNone(token_counts("agy", '{"status":"SUCCESS","response":"some text"}'))
+        self.assertIsNone(token_counts("codex", '{"type":"turn.failed"}'))
+
+    def test_counts_opencode_steps_and_ignores_unreported_fields(self):
+        from harness_metrics import token_counts
+
+        opencode = "\n".join(map(json.dumps, [
+            {"type": "step_finish", "part": {"tokens": {"input": 3, "output": 1,
+                                                         "cache": {"read": 2, "write": 0}}}},
+            {"type": "step_finish", "part": {"tokens": {"input": 4, "output": 2, "reasoning": 1}}},
+        ]))
+        self.assertEqual(token_counts("opencode", opencode),
+                         {"input": 7, "output": 3, "cache_read": 2, "cache_write": 0, "reasoning": 1})
+
+    def test_pi_uses_the_final_assistant_message_and_counts_provider_usage(self):
+        from harness_metrics import pi_answer, token_counts
+
+        pi = "\n".join(map(json.dumps, [
+            {"type": "message_end", "message": {"role": "assistant", "stopReason": "toolUse",
+                                              "content": [{"type": "text", "text": "Investigating"}],
+                                              "usage": {"input": 8, "output": 2}}},
+            {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+                                              "content": [{"type": "text", "text": '{"done":true}'}],
+                                              "usage": {"input": 12, "output": 1}}},
+        ]))
+        self.assertEqual(json.loads(pi_answer(pi)), {"done": True})
+        self.assertEqual(token_counts("pi", pi), {"input": 20, "output": 3})

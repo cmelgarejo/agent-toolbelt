@@ -1,6 +1,6 @@
 """Durable manual handoffs and an independent command gate."""
 import argparse
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 import io
 import tempfile
 import hashlib
@@ -10,9 +10,12 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
+from harness_metrics import pi_answer, token_counts
+from run_worktree import isolated_checkout
 from recipes import AGENT_PHASES, COMMAND_PHASES, QUALITY_CHECKS, RECIPES, resolve_recipe
 from skill_config import load_phase_skills, read_config
 
@@ -89,6 +92,7 @@ def run(render):
         recipe.add_argument("--from", dest="source", metavar="RUN", help="Reuse an accepted plan")
         recipe.add_argument("--repo", type=Path)
         recipe.add_argument("--criterion", action="append", default=[])
+        recipe.add_argument("--worktree", action="store_true", help="Create a branch and an isolated Git worktree")
         recipe.add_argument("--check", help="Trusted test command for this run")
         recipe.add_argument("--repairs", type=int, default=1, help="Automatic repairs per invocation")
         for phase in HANDOFF_FIELDS:
@@ -126,10 +130,13 @@ def run(render):
             if args.action == "start" or getattr(args, "result", None):
                 db.execute("BEGIN IMMEDIATE")
             if args.action in ("workflow", "sdlc"):
-                with db:
+                with ExitStack() as resources, db:
                     db.execute("BEGIN IMMEDIATE")
-                    args.id = create_recipe_run(db, args, home)
+                    args.id, worktree = create_recipe_run(db, args, home, resources)
                 print(f"Run {args.id}", file=sys.stderr, flush=True)
+                if worktree:
+                    print(f"Worktree {worktree['path']} ({worktree['branch']})",
+                          file=sys.stderr, flush=True)
                 args.action = "run"
                 return drive(db, args, render, home, args.repairs)
             if args.action in ("run", "resume"):
@@ -263,16 +270,16 @@ def opencode_answer(stdout):
     return answer
 
 
-def launch_harness(name, prompt, repo, phase):
+def launch_harness(name, prompt, repo, phase, metrics=None):
     """Capture only the harness's final answer; keep diagnostics on stderr."""
     with tempfile.TemporaryDirectory(prefix="toolbelt-") as directory:
         output = Path(directory) / "handoff.json"
         if name == "codex":
             sandbox = "workspace-write" if phase == "implement" else "read-only"
             command = ["codex", "exec", "--sandbox", sandbox,
-                       "--output-last-message", str(output), "-"]
+                       "--output-last-message", str(output), "--json", "-"]
         elif name == "pi":
-            command = ["pi", "--print"]
+            command = ["pi", "--mode", "json", "--print"]
         else:
             command = {
                 "claude": ["claude", "-p", "--output-format", "text", prompt],
@@ -284,11 +291,15 @@ def launch_harness(name, prompt, repo, phase):
             prompt = ""
         process = subprocess.run(command, cwd=repo, input=prompt, text=True,
                                  stdout=subprocess.PIPE, check=False)
+        if metrics is not None:
+            metrics["tokens"] = token_counts(name, process.stdout)
         if process.returncode != 0:
             raise ValueError(f"{name} exited with code {process.returncode}")
         answer = output.read_text(encoding="utf-8") if name == "codex" else process.stdout
         if name == "opencode":
             answer = opencode_answer(answer)
+        if name == "pi":
+            answer = pi_answer(answer)
         if name == "agy":
             try:
                 result = json.loads(answer)
@@ -305,7 +316,7 @@ def launch_harness(name, prompt, repo, phase):
         return answer
 
 
-def create_recipe_run(db, args, home):
+def create_recipe_run(db, args, home, resources):
     name = "sdlc" if args.action == "sdlc" else args.name
     source = None
     plan = None
@@ -330,18 +341,26 @@ def create_recipe_run(db, args, home):
     criteria = args.criterion or (json.loads(source["criteria"]) if source else [])
     if not request.strip() or any(not criterion.strip() for criterion in criteria):
         raise ValueError("Provide a request and nonempty criteria")
+    task = uuid.uuid4().hex
+    worktree = None
+    if args.worktree:
+        repo, worktree = resources.enter_context(isolated_checkout(repo, home, task))
+    elif source:
+        started = db.execute("SELECT data FROM events WHERE task=? AND kind='started'",
+                             (args.source,)).fetchone()
+        worktree = json.loads(started[0]).get("worktree") if started else None
     recipe = resolve_recipe(repo, name, args.check, HANDOFF_FIELDS)
     recipe["repairs"] = args.repairs
     recipe["harnesses"] = {phase: getattr(args, phase) for phase in HANDOFF_FIELDS
                            if getattr(args, phase)}
-    task = uuid.uuid4().hex
     initial = snapshot(repo)
     db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,1)",
                (task, request, json.dumps(criteria), str(repo), json.dumps(initial),
                 recipe["commands"].get("test", ""), False, recipe["phases"][0]))
     context = {key: plan[key] for key in ("phase", "summary", "details")} if plan else None
-    event(db, task, "started", baseline=initial, recipe=recipe, source=args.source, plan=context)
-    return task
+    event(db, task, "started", baseline=initial, recipe=recipe, source=args.source, plan=context,
+          worktree=worktree)
+    return task, worktree
 
 
 def drive(db, args, render, home, repairs):
@@ -368,6 +387,29 @@ def recipe_target(recipe, phase, passed):
     return "implement" if "implement" in phases[:index] else phase
 
 
+def elapsed_ms(start):
+    return (time.monotonic_ns() - start) // 1_000_000
+
+
+def phase_metrics(history):
+    metrics = {}
+    for entry in history:
+        if "duration_ms" not in entry or entry["type"] not in ("attempt_finished", "checked", "verified"):
+            continue
+        phase = entry["phase"]
+        aggregate = metrics.setdefault(phase, {"duration_ms": 0, "executions": 0,
+                                               "token_reports": 0, "tokens": None})
+        aggregate["duration_ms"] += entry["duration_ms"]
+        aggregate["executions"] += 1
+        if entry.get("tokens") is not None:
+            aggregate["token_reports"] += 1
+            if aggregate["tokens"] is None:
+                aggregate["tokens"] = {}
+            for name, value in entry["tokens"].items():
+                aggregate["tokens"][name] = aggregate["tokens"].get(name, 0) + value
+    return metrics
+
+
 def recipe_checks(db, row, recipe, token):
     phase, task = row["phase"], row["id"]
     repo = Path(row["repo"])
@@ -378,8 +420,10 @@ def recipe_checks(db, row, recipe, token):
         if command is None:
             continue
         before = snapshot(repo)
+        started = time.monotonic_ns()
         result = subprocess.run(command, shell=True, cwd=repo, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT)
+        duration = elapsed_ms(started)
         output = result.stdout.decode(errors="replace")
         after = snapshot(repo)
         check_passed = result.returncode == 0 and before == after
@@ -387,7 +431,7 @@ def recipe_checks(db, row, recipe, token):
         log = db.execute("INSERT INTO logs(task,body) VALUES(?,?)", (task, output)).lastrowid
         event(db, task, "checked", attempt=token, phase=phase, check=name, command=command,
               exit_code=result.returncode, before=before, after=after, passed=check_passed,
-              output_tail=output[-1500:], log=log)
+              output_tail=output[-1500:], log=log, duration_ms=duration, tokens=None)
         if before != after:
             break
     target = recipe_target(recipe, phase, passed)
@@ -444,7 +488,9 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
                 stop_reason = "Verification failed. See the verified event for evidence."
             print(json.dumps(dict(dict(row), criteria=json.loads(row["criteria"]),
                                   baseline=json.loads(row["baseline"]), history=history,
-                                  last_attempt=last_attempt, stop_reason=stop_reason, recipe=recipe), indent=2))
+                                  last_attempt=last_attempt, stop_reason=stop_reason, recipe=recipe,
+                                  worktree=history[0].get("worktree"),
+                                  phase_metrics=phase_metrics(history)), indent=2))
         return 0
     if phase == "completed":
         if getattr(args, "result", None) or getattr(args, "harness", None) or raw is not None:
@@ -485,22 +531,28 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
                   skills=[dict(name=skill.name, sha256=skill.sha256,
                                **{"url" if skill.source.startswith("https://") else "path": skill.source})
                           for skill in skills])
+        metrics = {"duration_ms": 0, "tokens": None}
         try:
             repo = Path(row["repo"])
             before = snapshot(repo) if recipe and phase != "implement" else None
-            answer = launch_harness(args.harness, prompt.getvalue() + action + "\n", row["repo"], phase)
+            started = time.monotonic_ns()
+            try:
+                answer = launch_harness(args.harness, prompt.getvalue() + action + "\n",
+                                        row["repo"], phase, metrics=metrics)
+            finally:
+                metrics["duration_ms"] = elapsed_ms(started)
             if before is not None and before != snapshot(repo):
                 raise ValueError(f"{phase} changed the checkout; inspect the changes before retrying")
             db.execute("BEGIN IMMEDIATE")
             code = dispatch(db, args, render, home, raw=answer, expected_phase=phase)
             outcome = "verification_rejected" if code else "accepted"
             diagnostic = "Verification failed. See the verified event for evidence." if code else None
-            event(db, task, "attempt_finished", **attempt, outcome=outcome, diagnostic=diagnostic)
+            event(db, task, "attempt_finished", **attempt, **metrics, outcome=outcome, diagnostic=diagnostic)
         except (KeyboardInterrupt, OSError, sqlite3.Error, ValueError, subprocess.SubprocessError) as error:
             db.rollback()
             interrupted = isinstance(error, KeyboardInterrupt)
             with db:
-                event(db, task, "attempt_finished", **attempt,
+                event(db, task, "attempt_finished", **attempt, **metrics,
                       outcome="interrupted" if interrupted else "failed",
                       diagnostic="Interrupted by user" if interrupted else str(error)[:1000])
             if interrupted:
@@ -576,15 +628,18 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
     if phase == "verify":
         repo = Path(row["repo"])
         before = snapshot(repo)
+        started = time.monotonic_ns()
         check = subprocess.run(row["command"], shell=True, cwd=repo, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT)
+        duration = elapsed_ms(started)
         output = check.stdout.decode(errors="replace")
         after = snapshot(repo)
         log = db.execute("INSERT INTO logs(task,body) VALUES(?,?)", (task, output)).lastrowid
         passed = check.returncode == 0 and before == after and verdict == "pass"
         target = recipe_target(recipe, phase, passed) if recipe else ("completed" if passed else "implement")
         event(db, task, "verified", attempt=token, command=row["command"], exit_code=check.returncode,
-              before=before, after=after, verdict=verdict, output_tail=output[-1500:], log=log, next=target)
+              before=before, after=after, verdict=verdict, output_tail=output[-1500:], log=log, next=target,
+              phase=phase, duration_ms=duration, tokens=None)
     if recipe and phase == "review":
         event(db, task, "phase_finished", attempt=token, phase=phase, next=target, passed=passed,
               diagnostic=None if passed else "Review requested repairs. See the review handoff.")
