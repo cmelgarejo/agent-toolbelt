@@ -108,7 +108,7 @@ def existing_pr(repo, target, branch, base, commit):
     return None
 
 
-def run_pr(run, args, home, snapshot):
+def run_pr(run, args, home, snapshot, record_commit):
     if not args.publish:
         repo, branch, base_revision, _ = verified_checkout(run, snapshot)
         print(f"# Draft PR preview\n\nBase branch: `{args.base}`\nHead branch: `{branch}`\n")
@@ -133,6 +133,7 @@ def run_pr(run, args, home, snapshot):
         commit = git(repo, "rev-parse", "HEAD") if committed else None
         url = existing_pr(repo, target, branch, args.base, commit)
         if url:
+            record_commit(commit, target, branch)
             print(url)
             return 0
 
@@ -145,6 +146,7 @@ def run_pr(run, args, home, snapshot):
             git(repo, "commit", "-m", title, "-m", f"Toolbelt-Run: {run['id']}")
         verified_checkout(run, snapshot)
         commit = git(repo, "rev-parse", "HEAD")
+        record_commit(commit, target, branch)
         git(repo, "push", "--", "origin", f"{commit}:refs/heads/{branch}")
         with TemporaryDirectory(prefix="atb-pr-") as directory:
             body = Path(directory) / "body.md"

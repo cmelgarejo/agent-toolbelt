@@ -67,6 +67,20 @@ atb pr "$RUN" --publish
 
 Review the preview before adding `--publish`. Publication requires Git push access to the GitHub `origin` and an authenticated `gh` CLI. It creates one commit on the isolated branch, pushes that branch, and opens a draft PR. The default target is `main`. Use `--base` to choose another branch. Repeating the same publication returns the existing PR URL.
 
+### Review an open pull request
+
+```sh
+atb pr-review 42 --harness pi > pr-42-review.md
+```
+
+Use an authenticated `gh` CLI and run the command from a clone whose `origin` points to the PR's GitHub repository. Toolbelt pins the base and head commits, ignores local replacement history, and prepares the diff in a temporary bare repository. Local Git attributes and diff settings cannot hide text changes or submodule pointers. A shallow or partial clone may fetch missing history or file objects. When the patch contains carriage returns or non-UTF-8 bytes, Toolbelt uses a JSON string to preserve the distinction. The target checkout stays on its current branch.
+
+The command writes Markdown locally. You decide whether to post any findings to GitHub. For this command, Toolbelt disables Pi's tools and extension loading. It gives Codex a read-only sandbox, disables shell and web search, and skips the user configuration. If you explicitly choose another harness, its own configuration controls its tools. Toolbelt still asks it to review only the supplied diff.
+
+The reviewer tries to disprove that the change meets the request. Each confirmed defect needs a severity, file and line, failing scenario, and evidence. Unconfirmed concerns go in a separate questions section. An approval must explain what the reviewer verified from the diff. Use repeatable `--criterion` flags to supply the acceptance criteria. When the PR head matches the commit recorded by `atb pr --publish`, the reviewer can reuse the saved criteria and select an available harness different from the recorded implementer.
+
+The command exits 0 for approval, 1 for requested changes, and 2 if it can't complete a review. It requires an open PR and rejects oversized diffs instead of reviewing a partial patch.
+
 ### Inspect duration and token usage
 
 `atb status <run-id>` summarizes elapsed milliseconds, execution count, and reported token counts under `phase_metrics`. The summary includes repeated attempts. For individual measurements, read the `attempt_finished` and check events using `--events`.
