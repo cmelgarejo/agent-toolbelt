@@ -52,6 +52,21 @@ atb report "$RUN" > run-report.md
 
 Use the same `TOOLBELT_HOME` as the original run. The Markdown report shows the current phase, how to resume, the branch and worktree, handoffs, check results, time and token usage, and any documentation the run produced. It also works with runs created before the report command was added.
 
+### Find runs and publish a draft PR
+
+```sh
+atb runs
+atb runs --repo /path/to/another/checkout
+atb pr "$RUN"
+atb pr "$RUN" --publish
+```
+
+`atb runs` lists runs for the current checkout, including its isolated worktrees. Use `--all` to list every project in the same state directory.
+
+`atb pr` previews the proposed GitHub draft and working diff without committing or contacting GitHub. Use it with a completed `atb sdlc --worktree` run started at the repository root. Publication requires a passing independent test followed by a passing review, and the checkout must match the verified tree. If you edited the result, restore the verified tree or run the SDLC again before publishing.
+
+Review the preview before adding `--publish`. Publication requires Git push access to the GitHub `origin` and an authenticated `gh` CLI. It creates one commit on the isolated branch, pushes that branch, and opens a draft PR. The default target is `main`. Use `--base` to choose another branch. Repeating the same publication returns the existing PR URL.
+
 ### Inspect duration and token usage
 
 `atb status <run-id>` summarizes elapsed milliseconds, execution count, and reported token counts under `phase_metrics`. The summary includes repeated attempts. For individual measurements, read the `attempt_finished` and check events using `--events`.
@@ -194,6 +209,8 @@ Install and authenticate Antigravity (`agy`), OpenCode, Pi, and Codex. From the 
 The script tests the latest `main` from `origin` in a detached worktree. It runs Antigravity, OpenCode, and Pi in sequence, then forces an OpenCode failure and resumes the same run with Codex and Pi. It prints the path to the worktree and event logs.
 
 Run `./scripts/test-atb-sdlc-mac.sh` to test the full SDLC in its own worktree. The test interrupts a controlled implementation after it writes a partial edit. It resumes with the real OpenCode, verifies that the original checkout is intact, and prints duration and token usage by phase. Set `PYTHON` if your Python 3.11+ executable is outside your usual `PATH`.
+
+Run `./scripts/test-atb-pr-mac.sh` to test run lookup, preview, and rejection of a change made after verification. Set `ATB_TEST_GITHUB_REPO=owner/empty-test-repo` to also push the fixture and test the real draft PR. That optional mode requires an empty GitHub repository, authenticated `gh`, and working GitHub SSH access.
 
 ## Add skills to workflow phases
 

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -470,6 +471,110 @@ print(answer)
         output = self.cli("doctor", "--harness", "pi", code=1)
         self.assertIn("FAIL pi: pi --version exited with code 1: SyntaxError: invalid runtime", output)
         self.assertFalse((self.root / "state").exists())
+
+
+    def test_preview_and_publish_verified_worktree_once(self):
+        self.prepare_automated_run()
+
+        def git(repo, *args):
+            return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+        remote = self.root / "remote"
+        remote.mkdir()
+        git(remote, "init", "-q", "--bare")
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.name", "Toolbelt Test")
+        git(self.repo, "config", "user.email", "atb-test@example.invalid")
+        git(self.repo, "add", "answer", "atb.toml")
+        git(self.repo, "commit", "-qm", "Baseline")
+        base = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "push", str(remote), "HEAD:refs/heads/main")
+        git(self.repo, "remote", "add", "origin", "git@github.com:owner/sandbox.git")
+
+        self.cli("sdlc", "Write answer", "--worktree", "--check", self.check,
+                 "--plan", "agy", "--implement", "opencode", "--review", "pi", "--document", "pi")
+        self.run_id = self.stderr.splitlines()[0].removeprefix("Run ")
+        state = json.loads(self.cli("status", self.run_id))
+        worktree = Path(state["worktree"]["path"])
+        branch = state["worktree"]["branch"]
+        self.assertIn(self.run_id, self.cli("runs"))
+        self.assertIn(self.run_id, self.cli("runs", "--repo", worktree))
+        other = self.root / "unrelated"
+        other.mkdir()
+        self.assertNotIn(self.run_id, self.cli("runs", "--repo", other))
+        self.assertIn(self.run_id, self.cli("runs", "--all"))
+
+        preview = self.cli("pr", self.run_id)
+        self.assertIn("Draft PR preview", preview)
+        self.assertIn("+ready", preview)
+        self.assertIn("**test**: pass, exit 0", preview)
+        self.assertEqual(git(worktree, "status", "--porcelain"), "M answer")
+        self.assertEqual(git(worktree, "rev-parse", "HEAD"), base)
+        (worktree / "answer").write_text("changed after verification")
+        self.cli("pr", self.run_id, "--publish", code=2)
+        self.assertIn("Checkout changed since verification", self.stderr)
+        self.assertEqual(git(worktree, "rev-parse", "HEAD"), base)
+        (worktree / "answer").write_text("ready\n")
+
+        bin_dir = self.root / "bin"
+        git_bin = shutil.which("git")
+        git_wrapper = bin_dir / "git"
+        git_wrapper.write_text(f"""#!{sys.executable}
+import os
+import sys
+
+args = sys.argv[1:]
+if args[:3] == ["push", "--", "origin"]:
+    args[2] = {str(remote)!r}
+os.execv({git_bin!r}, [{git_bin!r}, *args])
+""")
+        git_wrapper.chmod(0o755)
+        gh = bin_dir / "gh"
+        gh.write_text(f"""#!{sys.executable}
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+args = sys.argv[1:]
+assert args[args.index("--repo") + 1] == "owner/sandbox"
+branch = args[args.index("--head") + 1]
+state = Path(__file__).with_suffix(".json")
+if args[:2] == ["pr", "list"]:
+    print(state.read_text() if state.exists() else "[]")
+elif args[:2] == ["pr", "create"]:
+    assert "--draft" in args
+    if not state.with_suffix(".attempted").exists():
+        state.with_suffix(".attempted").touch()
+        sys.exit("simulated network failure")
+    body = Path(args[args.index("--body-file") + 1]).read_text()
+    assert "Changed answer" in body
+    assert "exit 0" in body
+    assert str(Path.cwd()) not in body
+    revision = subprocess.check_output(
+        [{git_bin!r}, "--git-dir", {str(remote)!r}, "rev-parse", "refs/heads/" + branch],
+        text=True,
+    ).strip()
+    url = "https://github.com/owner/sandbox/pull/1"
+    state.write_text(json.dumps([dict(url=url, isCrossRepository=False, headRefName=branch,
+                                      headRefOid=revision)]))
+    print(url)
+else:
+    sys.exit(2)
+""")
+        gh.chmod(0o755)
+
+        self.cli("pr", self.run_id, "--publish", code=2)
+        self.assertIn("simulated network failure", self.stderr)
+        revision = git(worktree, "rev-parse", "HEAD")
+        self.assertEqual(git(worktree, "rev-parse", "HEAD^"), base)
+        self.assertEqual(git(remote, "rev-parse", f"refs/heads/{branch}"), revision)
+        self.assertEqual(git(remote, "rev-parse", "main"), base)
+        for _ in range(2):
+            self.assertEqual(self.cli("pr", self.run_id, "--publish"),
+                             "https://github.com/owner/sandbox/pull/1")
+            self.assertEqual(git(worktree, "rev-parse", "HEAD"), revision)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
 
 
 @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")

@@ -3,16 +3,19 @@
 import shlex
 
 
-def render_report(run):
+def render_report(run, public=False):
     run_id = run["id"]
     recipe = run["recipe"]
-    lines = [f"# Toolbelt run {run_id}", "", f"- Phase: **{run['phase']}**",
-             f"- Checkout: `{run['repo']}`"]
+    lines = [f"# Toolbelt run {run_id}", "", f"- Phase: **{run['phase']}**"]
+    if not public:
+        lines.append(f"- Checkout: `{run['repo']}`")
     if recipe:
         lines.append(f"- Workflow: `{recipe['name']}`")
     if run["worktree"]:
         worktree = run["worktree"]
-        lines += [f"- Branch: `{worktree['branch']}`", f"- Worktree: `{worktree['path']}`"]
+        lines.append(f"- Branch: `{worktree['branch']}`")
+        if not public:
+            lines.append(f"- Worktree: `{worktree['path']}`")
     if run["stop_reason"]:
         lines.append(f"- Diagnostic: {run['stop_reason']}")
     elif run["phase"] == "completed":
