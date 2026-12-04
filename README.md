@@ -13,6 +13,16 @@ atb sdlc "Add a health endpoint for the worker" --check 'python3 -m unittest'
 
 Use your project's test command in `--check`. Toolbelt prints a run ID when it starts. Use `atb status <run-id>` to check progress and `atb resume <run-id>` to continue from the pending phase. Use `atb resume <run-id> --prompt` to print a pending agent prompt for manual execution.
 
+### Run in an isolated Git worktree
+
+```sh
+atb sdlc "Add a health endpoint for the worker" --worktree --check 'python3 -B -m unittest'
+```
+
+`atb sdlc` and `atb workflow` accept `--worktree`. Toolbelt creates branch `atb/<run-id>` at the source checkout's committed HEAD and places the new checkout under `TOOLBELT_HOME/worktrees`. Commit any configuration the run needs before starting. Local edits and untracked files stay in the original checkout.
+
+Use `atb status <run-id>` to find the branch and path. Resume with the same `TOOLBELT_HOME` to reuse that worktree and its partial changes. Toolbelt keeps the branch and checkout after completion for inspection and publication.
+
 ## What happens in an SDLC run
 
 | Phase | What happens | What Toolbelt records |
@@ -24,6 +34,12 @@ Use your project's test command in `--check`. Toolbelt prints a run ID when it s
 | `document` | An agent uses the diff and phase evidence to write up the change. | Markdown in the final handoff. |
 
 Find the documentation handoff's log ID in `atb status <run-id> --events` and read it with `atb status <run-id> --log <log-id>`. Commit and publish the changes when you're ready.
+
+### Inspect duration and token usage
+
+`atb status <run-id>` summarizes elapsed milliseconds, execution count, and reported token counts under `phase_metrics`. The summary includes repeated attempts. For individual measurements, read the `attempt_finished` and check events using `--events`.
+
+Toolbelt measures time spent running each harness or check. Codex, OpenCode, and Pi supply token counts through their structured output. `tokens: null` means that execution supplied no counts. `token_reports` tells you how many executions contributed to the phase totals. Providers account for cached and reasoning tokens differently, so compare like-for-like runs when measuring a skill's effect.
 
 ## Choose or compose a workflow
 
@@ -159,6 +175,8 @@ Run the example recovery and compatibility tests with `python3 -m unittest test_
 Install and authenticate Antigravity (`agy`), OpenCode, Pi, and Codex. From the repository root, run `./scripts/test-atb-mac.sh`. Set `ATB_REPO` to the clone path when invoking the script from another directory.
 
 The script tests the latest `main` from `origin` in a detached worktree. It runs Antigravity, OpenCode, and Pi in sequence, then forces an OpenCode failure and resumes the same run with Codex and Pi. It prints the path to the worktree and event logs.
+
+Run `./scripts/test-atb-sdlc-mac.sh` to test the full SDLC in its own worktree. The test interrupts a controlled implementation after it writes a partial edit. It resumes with the real OpenCode, verifies that the original checkout is intact, and prints duration and token usage by phase. Set `PYTHON` if your Python 3.11+ executable is outside your usual `PATH`.
 
 ## Add skills to workflow phases
 
