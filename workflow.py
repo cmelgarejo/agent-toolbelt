@@ -16,6 +16,7 @@ from pathlib import Path
 
 from diagnostics import compact_diagnostic, run_doctor
 from reporting import render_report
+from publication import run_pr
 from harness_metrics import pi_answer, token_counts
 from run_worktree import isolated_checkout
 from recipes import AGENT_PHASES, COMMAND_PHASES, QUALITY_CHECKS, RECIPES, resolve_recipe
@@ -83,6 +84,14 @@ def run(render):
             sub.add_argument("--log", type=int)
     report = commands.add_parser("report", help="Render a saved run as Markdown")
     report.add_argument("id")
+    publication = commands.add_parser("pr", help="Preview or publish a draft GitHub PR")
+    publication.add_argument("id")
+    publication.add_argument("--publish", action="store_true", help="Commit, push, and open a draft PR")
+    publication.add_argument("--base", default="main", help="Target branch (default: main)")
+    listing = commands.add_parser("runs", help="List runs for a checkout")
+    scope = listing.add_mutually_exclusive_group()
+    scope.add_argument("--repo", type=Path, help="Target checkout (default: current checkout)")
+    scope.add_argument("--all", action="store_true", help="List runs across projects")
     doctor = commands.add_parser("doctor", help="Check Python, Git, and harness startup")
     doctor.add_argument("--repo", type=Path, default=Path.cwd(), help="Target checkout")
     doctor.add_argument("--harness", action="append", choices=HARNESSES,
@@ -146,6 +155,8 @@ def run(render):
                 CREATE INDEX IF NOT EXISTS task_events ON events(task,id);
                 CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, task TEXT, body TEXT);
             """)
+            if args.action == "runs":
+                return list_runs(db, args)
             if args.action == "start" or getattr(args, "result", None):
                 db.execute("BEGIN IMMEDIATE")
             if args.action in ("workflow", "sdlc"):
@@ -482,6 +493,28 @@ def run_status(row, history):
                 phase_metrics=phase_metrics(history))
 
 
+def list_runs(db, args):
+    repo = (args.repo or Path.cwd()).resolve()
+    rows = db.execute("""
+        SELECT runs.id, runs.request, runs.repo, runs.phase, events.data, events.timestamp
+        FROM runs JOIN events ON events.task = runs.id AND events.kind = 'started'
+        ORDER BY events.id DESC
+    """)
+    print("RUN ID  WORKFLOW  PHASE  STARTED (UTC)  REQUEST")
+    for row in rows:
+        started = json.loads(row["data"])
+        checkout = Path(row["repo"])
+        worktree = started.get("worktree")
+        source = Path(worktree["source"]) if worktree else checkout
+        if not args.all and not (repo.is_relative_to(source) or repo.is_relative_to(checkout)
+                                 or checkout.is_relative_to(repo)):
+            continue
+        name = started.get("recipe", {}).get("name", "legacy")
+        request = " ".join(row["request"].split())
+        print(f"{row['id']}  {name}  {row['phase']}  {row['timestamp']}  {request}")
+    return 0
+
+
 def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None):
     if args.action == "start":
         repo = args.repo.resolve(strict=True)
@@ -508,6 +541,8 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
     history = [dict(id=r["id"], type=r["kind"], timestamp=r["timestamp"], **json.loads(r["data"]))
                for r in db.execute("SELECT * FROM events WHERE task=? ORDER BY id", (task,))]
     recipe = history[0].get("recipe")
+    if args.action == "pr":
+        return run_pr(run_status(row, history), args, home, snapshot)
     if args.action == "report":
         print(render_report(run_status(row, history)))
         return 0
