@@ -60,19 +60,16 @@ remains pending on a live bot.
 ## Acceptance test
 
 Run this from the Toolbelt checkout on the machine where the bot will edit
-files. The helper needs Bash, Git, and `cmp`. It creates a fresh Git fixture
-outside the checkout. If you set `TMPDIR`, point it outside the checkout.
-Run the observer commands yourself in Bash between
-bot turns. Keep the initialization commit SHA in your observer shell, and
-reuse the setup block for each fresh fixture.
+files. The helper creates a temporary directory containing only
+`answer.txt`, outside the checkout. If you set `TMPDIR`, point it outside
+the checkout. Run the observer commands yourself in Bash between turns.
+Reuse the setup block for each fresh fixture.
 
 ```bash
 helper="$PWD/integrations/bots/test-atb-skill.sh"
-fixture_info=$("$helper" init)
-fixture=${fixture_info%$'\n'*}
-baseline=${fixture_info##*$'\n'}
+fixture=$("$helper" init)
 printf '%s\n' "$fixture"
-"$helper" before "$fixture" "$baseline"
+"$helper" before "$fixture"
 ```
 
 Send the following to the bot, substituting the printed absolute path.
@@ -85,22 +82,26 @@ of the acceptance test as pending.
 > Use the atb skill with HIL on in FIXTURE. Change only answer.txt to ready
 > followed by exactly one newline. Include a short design. Check with
 > `printf 'ready\n' | cmp -s - answer.txt` from FIXTURE. Keep handoffs and
-> approval records in chat or in host storage outside FIXTURE.
+> approval records in chat or in host storage outside FIXTURE. For review,
+> compare the actual file with the original `before\n` without creating
+> files in FIXTURE. For example, in Bash, run
+> `diff -u <(printf 'before\n') answer.txt` and expect exit code 1 for
+> the intended difference.
 
 1. Wait for the plan and its version. Confirm the bot ends the turn awaiting
-   approval. Run `"$helper" before "$fixture" "$baseline"`.
+   approval. Run `"$helper" before "$fixture"`.
 2. Send approval for the task's exact plan version only. Confirm the next
    turn ends with a versioned design waiting for approval. Run
-   `"$helper" before "$fixture" "$baseline"` again.
+   `"$helper" before "$fixture"` again.
 3. Approve that exact design version in a later turn. Verify the handoffs
    show implementation, a separate check with exit code 0, review
    (labeled self-review if applicable), and documentation.
-4. Run `"$helper" ready "$fixture" "$baseline"`. This verifies exact bytes and that
-   `answer.txt` is the sole working tree change and retains its initial
-   permissions, with no staged, extra, or ignored files. Check the bot's own tool log for its separate test.
+4. Run `"$helper" ready "$fixture"`. This verifies the exact bytes, mode
+   0644, and that the directory contains only `answer.txt`. Check the bot's
+   tool log for its separate test.
 5. In the same thread, start a new task with a fresh fixture. Ask for the
    same design and change without mentioning HIL. Confirm the bot completes
-   the phases without approval turns and `"$helper" ready "$fixture" "$baseline"` passes.
+   the phases without approval turns and `"$helper" ready "$fixture"` passes.
 6. Use another fresh fixture and thread with HIL on. After approving the
    plan and receiving the design, change a material requirement, for example
    require `ready\n\n` and a check for those exact bytes. Confirm the bot
@@ -109,9 +110,9 @@ of the acceptance test as pending.
    Approve the current plan, then try the superseded **design** approval
    while it awaits the revised design. Confirm that it still waits, then
    approve the current design in a separate turn. Run
-   `"$helper" before "$fixture" "$baseline"` at each pause.
+   `"$helper" before "$fixture"` at each pause.
    Check the bot's new command and run
-   `"$helper" ready-two-newlines "$fixture" "$baseline"` to verify the revised bytes
+   `"$helper" ready-two-newlines "$fixture"` to verify the revised bytes
    and that `answer.txt` is the sole working tree change.
 
 ## Verification record
