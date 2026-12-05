@@ -22,7 +22,7 @@ PHASE_ROLES = {
     "quality": "qa",
     "review": "gate",
     "verify": "gate",
-    "document": "ops",
+    "document": "res",
     "pr": "pm",
 }
 POLL_SECONDS = 1
@@ -79,7 +79,7 @@ def apply_event(states, kind, data):
 def office_status(run_id, phase, states):
     # A role can represent several stages. The current phase is displayed last.
     agents = {role: {"role": role, "status": "idle", "task": ""}
-              for role in dict.fromkeys(PHASE_ROLES.values())}
+              for role in dict.fromkeys((*PHASE_ROLES.values(), "ops"))}
     displayed = dict(states)
     if phase in PHASE_ROLES:
         state = displayed.pop(phase, "idle")
@@ -89,6 +89,8 @@ def office_status(run_id, phase, states):
         agents[role] = {"role": role, "task": stage, "status": state}
         if stage == "pr" and state == "done":
             agents[role]["label"] = "Draft PR opened"
+        elif stage == "document" and state == "done":
+            agents[role]["label"] = "Documentation ready"
         elif stage == "test" and state in ("done", "blocked"):
             agents[role]["label"] = "Tests passed" if state == "done" else "Tests failed"
     return {"type": "office-status", "workflow": f"atb {run_id} / {phase}",

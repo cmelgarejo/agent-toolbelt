@@ -98,10 +98,15 @@ class OfficeWatchTest(unittest.TestCase):
                 agents = self.expect_status("review", "gate", "working")
                 self.assertEqual(agents["qa"]["status"], "done")
                 self.assertEqual(agents["qa"]["label"], "Tests passed")
-                self.write("completed", ("attempt_finished", {"phase": "review", "outcome": "accepted"}))
+                self.write("completed",
+                           ("attempt_finished", {"phase": "review", "outcome": "accepted"}),
+                           ("attempt_finished", {"phase": "document", "outcome": "accepted"}))
                 route, payload, _ = self.requests.get(timeout=8)
                 self.assertEqual(route, "/api/status")
                 self.assertTrue(payload["workflow"].endswith("/ completed"))
+                agents = {agent["role"]: agent for agent in payload["agents"]}
+                self.assertEqual(agents["res"]["label"], "Documentation ready")
+                self.assertEqual(agents["ops"]["status"], "idle")
                 self.write("completed",
                            ("publication_commit", {"commit": "PRIVATE commit"}),
                            ("pr_published", {"url": "PRIVATE URL"}))
