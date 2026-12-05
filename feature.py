@@ -76,10 +76,9 @@ def includes(repo, target, ancestor, revision):
     return status in ("ahead", "identical")
 
 
-def merged_commit(view, name, task):
+def merged_commit(view, task):
     commit = (view.get("mergeCommit") or {}).get("oid")
     if not commit:
-        print(f"{name}: waiting for the merge commit for PR #{task['pr']}", flush=True)
         return
     if not SHA.fullmatch(commit):
         raise ValueError(f"PR #{task['pr']} returned an invalid merge commit")
@@ -88,42 +87,41 @@ def merged_commit(view, name, task):
 
 def coordinate(repo, target, base, tasks, base_revision):
     merged = {}
+    statuses = []
     for name, task in tasks:
         deps = task.get("depends_on", [])
         waiting = [dep for dep in deps if dep not in merged]
         if waiting:
-            print(f"{name}: waiting for {', '.join(waiting)}", flush=True)
+            statuses.append(f"{name}: waiting for {', '.join(waiting)}")
             continue
         if "pr" not in task:
-            print(f"{name}: ready for development or PR registration", flush=True)
+            statuses.append(f"{name}: ready for development or PR registration")
             continue
         try:
             view = view_pr(repo, target, base, task)
         except PRRegistrationMismatch as error:
-            print(f"{name}: blocked ({error})", flush=True)
+            statuses.append(f"{name}: blocked ({error})")
             continue
         missing = [dep for dep in deps if not includes(repo, target, merged[dep], task["head"])]
         if missing:
-            message = f"{name}: reviewed head lacks prerequisite merges: {', '.join(missing)}"
-            if view["state"] == "MERGED":
-                raise ValueError(message)
-            print(message, flush=True)
+            statuses.append(f"{name}: blocked (reviewed head lacks prerequisite merges: {', '.join(missing)})")
             continue
         if view["state"] == "MERGED":
-            commit = merged_commit(view, name, task)
+            commit = merged_commit(view, task)
             if commit is None:
+                statuses.append(f"{name}: waiting for the merge commit for PR #{task['pr']}")
                 continue
             if not includes(repo, target, commit, base_revision):
-                print(f"{name}: {base} at {base_revision} lacks merge {commit}", flush=True)
+                statuses.append(f"{name}: {base} at {base_revision} lacks merge {commit}")
                 continue
             merged[name] = commit
-            print(f"{name}: merged PR #{task['pr']} at {commit}", flush=True)
+            statuses.append(f"{name}: merged PR #{task['pr']} at {commit}")
             continue
         if view["state"] != "OPEN" or view["mergeStateStatus"] != "CLEAN":
-            print(f"{name}: PR #{task['pr']} waiting ({view['state']}, {view['mergeStateStatus']})", flush=True)
+            statuses.append(f"{name}: PR #{task['pr']} waiting ({view['state']}, {view['mergeStateStatus']})")
             continue
-        print(f"{name}: PR #{task['pr']} ready to merge in GitHub", flush=True)
-    return merged
+        statuses.append(f"{name}: PR #{task['pr']} ready to merge in GitHub")
+    return merged, statuses
 
 
 def target_tip(repo, base):
@@ -177,7 +175,11 @@ def run_feature(argv):
         git(args.repo, "check-ref-format", f"refs/heads/{base}")
         target = github_repo(git(args.repo, "remote", "get-url", "origin"))
         revision = target_tip(args.repo, base)
-        merged = coordinate(args.repo, target, base, tasks, revision)
+        merged, statuses = coordinate(args.repo, target, base, tasks, revision)
+        if target_tip(args.repo, base) != revision:
+            print(f"{base} changed while checking feature PRs. Rerun against the current tip.")
+            return 1
+        print(f"Feature status at {base} {revision}", *statuses, sep="\n", flush=True)
         if args.action == "status":
             return 0
         if len(merged) != len(tasks):

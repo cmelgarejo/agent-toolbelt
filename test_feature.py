@@ -49,16 +49,18 @@ class FeatureTest(unittest.TestCase):
                 "mergeCommit": {"oid": api_merge} if merged else None,
             })
 
-        with patch("feature.gh", side_effect=github), contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks, api_merge), {})
-            self.assertIn("docs: PR #2 ready to merge in GitHub", output.getvalue())
-            self.assertIn("ui: waiting for api", output.getvalue())
+        with patch("feature.gh", side_effect=github):
+            merged, statuses = coordinate(Path("."), "owner/repo", "main", tasks, api_merge)
+            self.assertEqual(merged, {})
+            self.assertIn("docs: PR #2 ready to merge in GitHub", statuses)
+            self.assertIn("ui: waiting for api", statuses)
             api_merged = True
-            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks, api_merge), {"api": api_merge})
-            self.assertIn("reviewed head lacks prerequisite merges", output.getvalue())
+            merged, statuses = coordinate(Path("."), "owner/repo", "main", tasks, api_merge)
+            self.assertEqual(merged, {"api": api_merge})
+            self.assertIn("ui: blocked (reviewed head lacks prerequisite merges: api)", statuses)
             compare_status = "ahead"
-            coordinate(Path("."), "owner/repo", "main", tasks, api_merge)
-            self.assertIn("ui: PR #3 ready to merge in GitHub", output.getvalue())
+            _, statuses = coordinate(Path("."), "owner/repo", "main", tasks, api_merge)
+            self.assertIn("ui: PR #3 ready to merge in GitHub", statuses)
 
     def test_waits_for_consistent_dependency_merge_evidence(self):
         sha = "1" * 40
@@ -93,15 +95,15 @@ class FeatureTest(unittest.TestCase):
             {"state": "OPEN", "mergeStateStatus": "CLEAN"},
         ]
         with patch("feature.view_pr", side_effect=views), \
-                patch("feature.gh", return_value="diverged") as github, \
-                contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks, base_tip), {})
+                patch("feature.gh", return_value="diverged") as github:
+            merged, statuses = coordinate(Path("."), "owner/repo", "main", tasks, base_tip)
+        self.assertEqual(merged, {})
         github.assert_called_once_with(Path("."), "api",
                                        f"repos/owner/repo/compare/{prerequisite_merge}...{base_tip}",
                                        "--jq", ".status")
-        self.assertIn(f"main at {base_tip} lacks merge {prerequisite_merge}", output.getvalue())
-        self.assertIn("ui: waiting for api", output.getvalue())
-        self.assertIn("cli: waiting for api", output.getvalue())
+        self.assertIn(f"api: main at {base_tip} lacks merge {prerequisite_merge}", statuses)
+        self.assertIn("ui: waiting for api", statuses)
+        self.assertIn("cli: waiting for api", statuses)
 
     def test_fetch_uses_the_advertised_sha_and_reports_target_movement(self):
         revision = "a" * 40
@@ -141,6 +143,53 @@ class FeatureTest(unittest.TestCase):
                     self.assertIn("cli: ready for development or PR registration", output.getvalue())
                     self.assertEqual(github.call_count, 2)
                     check.assert_not_called()
+
+    def test_out_of_order_merge_reports_independent_tasks_and_keeps_integration_pending(self):
+        sha = "a" * 40
+        tasks = {
+            "api": {"pr": 1, "head": "1" * 40},
+            "ui": {"pr": 2, "head": "2" * 40, "depends_on": ["api"]},
+            "docs": {},
+        }
+        views = [
+            {"state": "MERGED", "mergeCommit": {"oid": sha}},
+            {"state": "MERGED", "mergeCommit": {"oid": "b" * 40}},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "feature.json"
+            manifest.write_text(json.dumps({"base": "main", "check": "true", "tasks": tasks}))
+            with patch("feature.git", return_value="https://github.com/owner/repo"), \
+                    patch("feature.target_tip", return_value=sha), \
+                    patch("feature.view_pr", side_effect=views), \
+                    patch("feature.gh", return_value="diverged"), \
+                    patch("feature.check_integration") as check, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(run_feature(["integrate", str(manifest)]), 1)
+            self.assertIn("ui: blocked (reviewed head lacks prerequisite merges: api)", output.getvalue())
+            self.assertIn("docs: ready for development or PR registration", output.getvalue())
+            check.assert_not_called()
+
+    def test_status_withholds_readiness_when_target_moves_during_observation(self):
+        sha = "a" * 40
+        tasks = {
+            "api": {"pr": 1, "head": "1" * 40},
+            "cli": {"pr": 2, "head": "2" * 40, "depends_on": ["api"]},
+        }
+        views = [
+            {"state": "MERGED", "mergeCommit": {"oid": sha}},
+            {"state": "OPEN", "mergeStateStatus": "CLEAN"},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "feature.json"
+            manifest.write_text(json.dumps({"base": "main", "check": "true", "tasks": tasks}))
+            with patch("feature.git", return_value="https://github.com/owner/repo"), \
+                    patch("feature.target_tip", side_effect=[sha, "b" * 40]), \
+                    patch("feature.view_pr", side_effect=views), \
+                    patch("feature.gh", return_value="ahead"), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(run_feature(["status", str(manifest)]), 1)
+            self.assertIn("main changed while checking feature PRs", output.getvalue())
+            self.assertNotIn("ready to merge", output.getvalue())
 
     def test_manifest_rejects_duplicate_task_ids(self):
         with tempfile.TemporaryDirectory() as directory:

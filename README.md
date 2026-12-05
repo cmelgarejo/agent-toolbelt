@@ -182,8 +182,10 @@ must include its prerequisite merge commits. ATB also checks that those
 merges still belong to the current target history before unblocking any
 dependents. If a head changes, that task and its dependents stay blocked
 while independent tasks can still be evaluated. Review the new head
-before updating the manifest. Rerun after resolving conflicts or when a
-pending merge is confirmed.
+before updating the manifest. An out-of-order merge blocks the affected
+task and its dependents. Rerun after resolving conflicts or when a
+pending merge is confirmed. Status identifies the target SHA it evaluated.
+If the branch moves while ATB gathers status, rerun to get a new report.
 
 After every planned PR is merged, ATB uses GitHub ancestry to verify that
 the target revision contains all merge commits. It runs the manifest's
