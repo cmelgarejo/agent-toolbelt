@@ -568,7 +568,8 @@ else:
         git(self.repo, "init", "-q", "-b", "main")
         git(self.repo, "config", "user.name", "Toolbelt Test")
         git(self.repo, "config", "user.email", "atb-test@example.invalid")
-        git(self.repo, "add", "answer", "atb.toml")
+        (self.repo / "unchanged.txt").write_text("unchanged\n")
+        git(self.repo, "add", "answer", "atb.toml", "unchanged.txt")
         git(self.repo, "commit", "-qm", "Baseline")
         base = git(self.repo, "rev-parse", "HEAD")
         git(self.repo, "push", str(remote), "HEAD:refs/heads/main")
@@ -587,6 +588,8 @@ else:
         self.assertNotIn(self.run_id, self.cli("runs", "--repo", other))
         self.assertIn(self.run_id, self.cli("runs", "--all"))
 
+        git(worktree, "rm", "--cached", "unchanged.txt")
+        status_before_preview = git(worktree, "status", "--porcelain")
         preview = self.cli("pr", self.run_id)
         self.assertIn("Draft PR preview", preview)
         self.assertIn("+ready", preview)
@@ -596,7 +599,8 @@ else:
         self.assertIn("## How to reproduce on the base branch", preview)
         self.assertIn("## How to test this PR", preview)
         self.assertIn("### Changed files\n\n- `answer`", preview)
-        self.assertEqual(git(worktree, "status", "--porcelain"), "M answer")
+        self.assertNotIn("unchanged.txt", preview)
+        self.assertEqual(git(worktree, "status", "--porcelain"), status_before_preview)
         self.assertEqual(git(worktree, "rev-parse", "HEAD"), base)
         (worktree / "answer").write_text("changed after verification")
         self.cli("pr", self.run_id, "--publish", code=2)
@@ -637,6 +641,7 @@ elif args[:2] == ["pr", "create"]:
         sys.exit("simulated network failure")
     body = Path(args[args.index("--body-file") + 1]).read_text()
     assert "Changed answer" in body
+    assert "unchanged.txt" not in body
     assert "exit 0" in body
     assert "The fixture starts with an outdated answer." in body
     assert "Revert the commit to restore the previous answer." in body
