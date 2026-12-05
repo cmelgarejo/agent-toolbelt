@@ -104,7 +104,11 @@ def coordinate(repo, target, base, tasks, method):
             continue
         gh(repo, "pr", "merge", str(task["pr"]), "--repo", target,
            f"--{method}", "--match-head-commit", task["head"])
-        record_merge(view_pr(repo, target, base, task), name, task, merged)
+        updated = view_pr(repo, target, base, task)
+        if updated["state"] == "OPEN":
+            print(f"{name}: PR #{task['pr']} merge awaiting confirmation", flush=True)
+            continue
+        record_merge(updated, name, task, merged)
     return merged
 
 
