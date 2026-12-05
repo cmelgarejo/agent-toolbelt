@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Run against the fixture even when called from a Git hook or alternate index.
+local_git_vars=$(git rev-parse --local-env-vars)
+while IFS= read -r variable; do
+  unset "$variable"
+done <<< "$local_git_vars"
+
 if [[ $# -eq 1 && $1 == init ]]; then
   fixture=$(mktemp -d "${TMPDIR:-/tmp}/atb-bot-skill.XXXXXXXX")
   git -C "$fixture" init -q
@@ -30,9 +36,10 @@ expected_status=''
 if [[ $expected == ready ]]; then
   expected_status=' M answer.txt'
 fi
+index_entry=$(git ls-files -v -- answer.txt)
 status=$(git -c core.filemode=true status --porcelain=v1 --untracked-files=all --ignored)
-if [[ $status != "$expected_status" ]] ||
-   [[ ! -f answer.txt || -L answer.txt ]] ||
+if [[ $index_entry != "H answer.txt" || $status != "$expected_status" ]] ||
+   [[ ! -f answer.txt || -L answer.txt || -x answer.txt ]] ||
    ! printf '%s\n' "$expected" | cmp -s - answer.txt; then
   printf 'Expected %s and fixture status [%s]. Observed status [%s].\n' \
     "$expected" "$expected_status" "$status" >&2
