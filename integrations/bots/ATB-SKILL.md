@@ -1,0 +1,89 @@
+# Run Agent Toolbelt with a bot
+
+The [atb skill](skills/atb/SKILL.md) uses the bot's own workspace and tools.
+Its folder and YAML frontmatter follow the repository's
+[existing skill convention](../../skills/implement/SKILL.md). The
+[MCP bridge](README.md) is useful when a bot needs to inspect a run created
+by the ATB CLI. The CLI implements persistent approval gates with
+`--human-review` and `atb approve RUN --log LOG`. The skill's HIL pauses
+depend on the bot following the instructions unless the host enforces them.
+
+## Install
+
+- **OpenMausBot on a VPS.** Open the test bot's profile and go to **Skills**.
+  Import by pasting the entire `SKILL.md`, including the frontmatter, then
+  review and enable `atb`. For a shared library import, enable
+  `features.skillsLibrary` in the server config according to the host docs,
+  then enable and assign the skill to the test bot. Give that bot file and
+  command access to the fixture on the machine where its tools run. Ask it
+  to use `atb` by name. [OpenMausBot skills documentation](https://docs.openmausbot.com/docs/features/skills)
+- **Grok Bot.** Use the documented private-skill workflow. Paste the skill
+  text into chat and ask the bot to save the procedure as a private skill
+  named `atb`. Inspect what was saved, enable it for the current bot under
+  **Connect apps → Private skills** if needed, and invoke it by name in a new
+  thread. Check that the saved instructions retain the phases and both
+  approval rules. The documented save flow is the basis for this adaptation.
+  [Grok Bot skills documentation](https://docs.grok.com/grok-bot/skills-routines-and-automations)
+
+## Acceptance test
+
+Run this from the Toolbelt checkout on the machine where the bot will edit
+files. The helper needs Bash, Git, and `cmp`. It creates a fresh Git fixture
+outside the checkout. Run the observer commands yourself, between bot turns.
+
+```sh
+helper="$PWD/integrations/bots/test-atb-skill.sh"
+fixture=$("$helper" init)
+printf '%s\n' "$fixture"
+"$helper" before "$fixture"
+```
+
+Send the following to the bot, substituting the printed absolute path.
+
+> Use the atb skill with HIL on in FIXTURE. Change only answer.txt to ready
+> followed by exactly one newline. Include a short design. Check with
+> `printf 'ready\n' | cmp -s - answer.txt` from FIXTURE. Keep handoffs and
+> approval records in chat or in host storage outside FIXTURE.
+
+1. Wait for the plan and its version. Confirm the bot ends the turn awaiting
+   approval. Run `"$helper" before "$fixture"`.
+2. Send approval for the task's exact plan version only. Confirm the next
+   turn ends with a versioned design waiting for approval. Run
+   `"$helper" before "$fixture"` again.
+3. Approve that exact design version in a later turn. Verify the handoffs
+   show implementation, a separate check with exit code 0, review
+   (labeled self-review if applicable), and documentation.
+4. Run `"$helper" ready "$fixture"`. This verifies exact bytes and that
+   `answer.txt` is the sole working tree change, with no staged, extra,
+   or ignored files. Check the bot's own tool log for its separate test.
+5. Use a new fixture and thread with HIL off. Ask for the same design and
+   change. Confirm the bot completes the phases without approval turns and
+   `"$helper" ready "$fixture"` passes.
+6. Use another fresh fixture and thread with HIL on. After approving the
+   plan and receiving the design, change a material requirement, for example
+   require `ready\n\n` and a check for those exact bytes. Confirm the bot
+   issues a new plan version and that an approval referring to the old
+   version leaves it waiting. Check `"$helper" before "$fixture"` at each
+   pause. Approve the new plan, then the revised design in another turn.
+   Check the bot's new command and independently verify the revised outcome
+   with `printf 'ready\n\n' | cmp -s - "$fixture/answer.txt"` and
+   `git -C "$fixture" status --short --untracked-files=all --ignored`
+   (expected status is ` M answer.txt`).
+
+## Verification record
+
+- **Local Linux workspace.** The fixture helper was exercised with simulated
+  turns. It accepted the baseline at both pauses and the exact final edit.
+  It rejected an extra newline and an extra file. Fresh fixtures also
+  exercised the observer checks for HIL off and for the revised two-newline
+  requirement. The simulated turns exercise the fixture and its assertions.
+- **OpenMausBot.** The import and activation steps were checked against the
+  official documentation. Live import, the two pauses, HIL off, and
+  reapproval after a material change remain to be tested on the VPS.
+- **Grok Bot.** Private skill creation and activation were checked against
+  the official documentation. Saving this skill, checking its retained
+  instructions, and running the fixture with filesystem and command access
+  remain to be tested on a compatible bot computer.
+
+For each live run, record the host version, engine, skill load method,
+workspace, approval messages, transcript or tool log, and observer results.
