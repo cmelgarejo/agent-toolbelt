@@ -19,6 +19,7 @@ from reporting import render_report
 from publication import run_pr
 from pr_review import run_pr_review
 from office_watch import watch_office
+from pixtuoid_watch import watch_pixtuoid
 from harness_metrics import pi_answer, token_counts
 from run_worktree import isolated_checkout
 from recipes import AGENT_PHASES, COMMAND_PHASES, QUALITY_CHECKS, RECIPES, resolve_recipe
@@ -95,10 +96,13 @@ def run(render):
     reviewer.add_argument("--repo", type=Path, default=Path.cwd(), help="Checkout with the GitHub origin")
     reviewer.add_argument("--harness", choices=HARNESSES, help="Reviewer harness")
     reviewer.add_argument("--criterion", action="append", default=[], help="Review criterion (repeatable)")
-    watch = commands.add_parser("watch", help="Send run status to Agent Virtual Office")
+    watch = commands.add_parser("watch", help="Send run status to a visualizer")
     watch.add_argument("id")
-    watch.add_argument("--office", default="http://localhost:5174",
-                       help="Agent Virtual Office origin (default: %(default)s)")
+    destination = watch.add_mutually_exclusive_group()
+    destination.add_argument("--office", default="http://localhost:5174",
+                             help="Agent Virtual Office origin (default: %(default)s)")
+    destination.add_argument("--pixtuoid", type=Path, metavar="DIR",
+                             help="Write local status snapshots for Pixtuoid")
     watch.add_argument("--once", action="store_true", help="Send the saved status once and exit")
     listing = commands.add_parser("runs", help="List runs for a checkout")
     scope = listing.add_mutually_exclusive_group()
@@ -146,7 +150,7 @@ def run(render):
     home = Path(os.environ.get("TOOLBELT_HOME", "~/.local/state/agent-toolbelt")).expanduser().resolve()
     try:
         if args.action == "watch":
-            return watch_office(home, args)
+            return (watch_pixtuoid if args.pixtuoid is not None else watch_office)(home, args)
         if args.action == "pr-review":
             return run_pr_review(args, home, launch_harness)
         if args.action == "doctor":

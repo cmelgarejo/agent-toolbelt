@@ -1,0 +1,369 @@
+diff --git a/crates/pixtuoid-core/src/state/reducer/mod.rs b/crates/pixtuoid-core/src/state/reducer/mod.rs
+index 634c24a61264bbc34ecda82b01027e1eab3bb747..b5e625e9d7cffc6dab3d7d04b0ba9b9214425d99 100644
+--- a/crates/pixtuoid-core/src/state/reducer/mod.rs
++++ b/crates/pixtuoid-core/src/state/reducer/mod.rs
+@@ -57,7 +57,8 @@ fn caps_of(slot: &AgentSlot) -> Option<SourceCaps> {
+
+ /// Whether `slot`'s source brackets its turns ([`SourceCaps::brackets_turns`]).
+ fn brackets_turns(slot: &AgentSlot) -> bool {
+-    caps_of(slot).is_some_and(|c| c.brackets_turns)
++    // The opt-in Toolbelt source brackets the phases of a workflow, not a CLI turn.
++    slot.source.as_ref() == "atb" || caps_of(slot).is_some_and(|c| c.brackets_turns)
+ }
+
+ /// Which Task end arms b1 for `slot`; an unregistered source keeps the drain.
+diff --git a/crates/pixtuoid/src/runtime/atb.rs b/crates/pixtuoid/src/runtime/atb.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..265ca4eef2e705a5b4b01a14d0858b59bb1f821b
+--- /dev/null
++++ b/crates/pixtuoid/src/runtime/atb.rs
+@@ -0,0 +1,304 @@
++//! Opt-in reader for Agent Toolbelt's local, per-run status snapshots.
++
++use std::collections::{BTreeMap, BTreeSet};
++use std::path::{Path, PathBuf};
++use std::time::Duration;
++
++use pixtuoid_core::source::{Source, TaggedSender};
++use pixtuoid_core::state::TurnKey;
++use pixtuoid_core::{AgentEvent, AgentId, Transport};
++use serde::Deserialize;
++use tokio::io::AsyncReadExt;
++use tokio::time::{MissedTickBehavior, interval};
++
++pub(super) const SOURCE: &str = "atb";
++const POLL: Duration = Duration::from_millis(500);
++const HEARTBEAT_TICKS: u32 = 60;
++const MAX_BYTES: u64 = 1024;
++const ID_LEN: usize = 32;
++const SHORT_ID_LEN: usize = 6;
++const PHASES: &[&str] = &[
++    "prompt",
++    "explore",
++    "plan",
++    "implement",
++    "test",
++    "quality",
++    "review",
++    "verify",
++    "document",
++    "completed",
++];
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
++#[serde(rename_all = "snake_case")]
++enum Status {
++    Pending,
++    Running,
++    Blocked,
++    Completed,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
++#[serde(rename_all = "snake_case")]
++enum TestResult {
++    Pass,
++    Fail,
++}
++
++#[derive(Debug, PartialEq, Eq, Deserialize)]
++struct Snapshot {
++    schema_version: u32,
++    run: String,
++    phase: String,
++    status: Status,
++    test: Option<TestResult>,
++    draft_pr: bool,
++}
++
++fn decode(id: &str, bytes: &[u8]) -> Option<Snapshot> {
++    let snapshot: Snapshot = serde_json::from_slice(bytes).ok()?;
++    (snapshot.schema_version == 1
++        && snapshot.run == id
++        && PHASES.contains(&snapshot.phase.as_str())
++        && (snapshot.phase == "completed") == (snapshot.status == Status::Completed))
++        .then_some(snapshot)
++}
++
++fn run_id(path: &Path) -> Option<&str> {
++    let id = path.file_stem()?.to_str()?;
++    (path.extension()? == "json"
++        && id.len() == ID_LEN
++        && id
++            .bytes()
++            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
++    .then_some(id)
++}
++
++impl Snapshot {
++    fn change(&self, previous: Option<&Self>, turn: u64) -> Vec<AgentEvent> {
++        let agent_id = AgentId::from_parts(SOURCE, &self.run);
++        let mut events = Vec::new();
++        if previous.is_none() {
++            events.push(AgentEvent::SessionStart {
++                agent_id,
++                source: SOURCE.into(),
++                session_id: self.run.clone(),
++                cwd: PathBuf::new(),
++                parent_id: None,
++            });
++        }
++        if previous.is_none_or(|before| before.status != self.status || before.phase != self.phase)
++        {
++            if previous
++                .is_some_and(|before| matches!(before.status, Status::Blocked | Status::Running))
++            {
++                events.push(AgentEvent::TurnEnd {
++                    agent_id,
++                    turn: None,
++                });
++            }
++            match self.status {
++                Status::Blocked => events.push(AgentEvent::user_action_request(
++                    agent_id,
++                    Some("Toolbelt needs attention".into()),
++                    Default::default(),
++                )),
++                Status::Running => events.push(AgentEvent::TurnStart {
++                    agent_id,
++                    turn: TurnKey::Seq(turn),
++                }),
++                Status::Pending | Status::Completed => {}
++            }
++        }
++        let result = match self.test {
++            Some(TestResult::Pass) => " test:pass",
++            Some(TestResult::Fail) => " test:fail",
++            None => "",
++        };
++        let pr = if self.draft_pr { " PR" } else { "" };
++        events.push(AgentEvent::Rename {
++            agent_id,
++            label: format!(
++                "atb {} {}{result}{pr}",
++                self.phase,
++                &self.run[..SHORT_ID_LEN]
++            ),
++        });
++        events
++    }
++}
++
++pub(super) struct AtbSource(pub PathBuf);
++
++async fn scan(directory: &Path) -> std::io::Result<(BTreeSet<String>, Vec<Snapshot>)> {
++    let mut entries = tokio::fs::read_dir(directory).await?;
++    let mut present = BTreeSet::new();
++    let mut snapshots = Vec::new();
++    while let Some(entry) = entries.next_entry().await? {
++        let path = entry.path();
++        let Some(id) = run_id(&path) else { continue };
++        present.insert(id.to_owned());
++        if !entry.file_type().await.is_ok_and(|kind| kind.is_file()) {
++            continue;
++        }
++        let Ok(file) = tokio::fs::File::open(&path).await else {
++            continue;
++        };
++        let mut bytes = Vec::new();
++        if let Ok(size) = file.take(MAX_BYTES + 1).read_to_end(&mut bytes).await
++            && size as u64 <= MAX_BYTES
++            && let Some(snapshot) = decode(id, &bytes)
++        {
++            snapshots.push(snapshot);
++        }
++    }
++    Ok((present, snapshots))
++}
++
++impl Source for AtbSource {
++    fn name(&self) -> &str {
++        SOURCE
++    }
++
++    async fn run(self: Box<Self>, tx: TaggedSender) -> anyhow::Result<()> {
++        let mut ticks = interval(POLL);
++        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
++        let mut last = BTreeMap::new();
++        let mut turn = 0;
++        let mut tick = 0;
++        loop {
++            tokio::select! {
++                () = tx.closed() => return Ok(()),
++                _ = ticks.tick() => {}
++            }
++            tick = (tick + 1) % HEARTBEAT_TICKS;
++            let (present, mut snapshots) = match scan(&self.0).await {
++                Ok(scan) => scan,
++                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
++                Err(error) => {
++                    tracing::debug!(%error, "could not scan Toolbelt snapshots");
++                    continue;
++                }
++            };
++            let mut events = Vec::new();
++            last.retain(|run: &String, _| {
++                let keep = present.contains(run);
++                if !keep {
++                    events.push(AgentEvent::SessionEnd {
++                        agent_id: AgentId::from_parts(SOURCE, run),
++                        as_child: false,
++                    });
++                }
++                keep
++            });
++            snapshots.sort_unstable_by(|left, right| left.run.cmp(&right.run));
++            for snapshot in snapshots {
++                let previous = last.get(&snapshot.run);
++                if previous != Some(&snapshot) {
++                    turn += 1;
++                    events.extend(snapshot.change(previous, turn));
++                    last.insert(snapshot.run.clone(), snapshot);
++                } else if tick == 0 {
++                    events.push(AgentEvent::ProofOfLife {
++                        agent_id: AgentId::from_parts(SOURCE, &snapshot.run),
++                    });
++                }
++            }
++            for event in events {
++                if tx.send((Transport::Hook, event)).await.is_err() {
++                    return Ok(());
++                }
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use pixtuoid_core::state::{ActivityState, MAX_FLOORS};
++    use pixtuoid_core::{Reducer, SceneState};
++    use std::time::SystemTime;
++
++    const RUN: &str = "95f2c0c492694dc6be3b68837b281af5";
++
++    fn fixture(phase: &str, status: &str, test: Option<&str>) -> Vec<u8> {
++        serde_json::to_vec(&serde_json::json!({
++            "schema_version": 1, "run": RUN, "phase": phase, "status": status,
++            "test": test, "draft_pr": false,
++        }))
++        .unwrap()
++    }
++
++    #[test]
++    fn phase_recovery_and_completion_reuse_the_same_slot() {
++        let mut scene = SceneState::new([3; MAX_FLOORS]);
++        let mut reducer = Reducer::new();
++        let id = AgentId::from_parts(SOURCE, RUN);
++        let mut previous = None;
++        for (turn, (phase, status)) in [
++            ("plan", "running"),
++            ("implement", "blocked"),
++            ("implement", "running"),
++            ("test", "pending"),
++            ("completed", "completed"),
++        ]
++        .into_iter()
++        .enumerate()
++        {
++            let snapshot = decode(RUN, &fixture(phase, status, Some("pass"))).unwrap();
++            for event in snapshot.change(previous.as_ref(), turn as u64 + 1) {
++                reducer.apply(&mut scene, event, SystemTime::now(), Transport::Hook);
++            }
++            let slot = &scene.agents[&id];
++            assert!(slot.label.text().contains(phase));
++            assert!(
++                match status {
++                    "running" => matches!(slot.state, ActivityState::Running { .. }),
++                    "blocked" => matches!(slot.state, ActivityState::RequiresAction { .. }),
++                    _ => matches!(slot.state, ActivityState::Idle),
++                },
++                "{status}: {:?}",
++                slot.state
++            );
++            assert_eq!(scene.agents.len(), 1);
++            previous = Some(snapshot);
++        }
++    }
++
++    #[tokio::test]
++    async fn source_replays_saved_snapshot_and_removes_deleted_run() {
++        let directory = tempfile::tempdir().unwrap();
++        let path = directory.path().join(format!("{RUN}.json"));
++        std::fs::write(&path, fixture("completed", "completed", Some("pass"))).unwrap();
++        std::fs::write(directory.path().join("other.json"), b"{}").unwrap();
++        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
++        let task = tokio::spawn(Box::new(AtbSource(directory.path().into())).run(tx));
++        let mut next = async || {
++            tokio::time::timeout(POLL * 5, rx.recv())
++                .await
++                .unwrap()
++                .unwrap()
++                .1
++        };
++        assert!(
++            matches!(next().await, AgentEvent::SessionStart { source, .. } if source == SOURCE)
++        );
++        assert!(
++            matches!(next().await, AgentEvent::Rename { label, .. } if label.contains("completed") && label.contains("test:pass"))
++        );
++        std::fs::remove_file(path).unwrap();
++        assert!(matches!(next().await, AgentEvent::SessionEnd { .. }));
++        drop(rx);
++        task.await.unwrap().unwrap();
++    }
++
++    #[test]
++    fn rejects_untrusted_snapshot_fields() {
++        assert!(decode("a", &fixture("plan", "running", None)).is_none());
++        assert!(decode(RUN, &fixture("unknown", "running", None)).is_none());
++        assert!(decode(RUN, &fixture("plan", "completed", None)).is_none());
++        assert!(decode(RUN, &fixture("test", "running", Some("false"))).is_none());
++    }
++}
+diff --git a/crates/pixtuoid/src/runtime/driver.rs b/crates/pixtuoid/src/runtime/driver.rs
+index 6bc599ea086faf81c4be3582aa3c9f8ea37c56e7..871b0290a607106edf134a1c113ff11553ab8511 100644
+--- a/crates/pixtuoid/src/runtime/driver.rs
++++ b/crates/pixtuoid/src/runtime/driver.rs
+@@ -149,6 +149,12 @@ pub(crate) fn build_source_set(
+     presence_tx: Option<daemon::PresenceSender>,
+     connected: ConnectedSources,
+ ) -> Vec<Box<dyn DynSource>> {
++    let atb = std::env::var_os("PIXTUOID_ATB_DIR")
++        .filter(|directory| !directory.is_empty())
++        .map(|directory| {
++            connected.set(super::atb::SOURCE, true);
++            super::atb::AtbSource(PathBuf::from(directory))
++        });
+     let hook_router = HookRouter::new(socket_path)
+         .with_presence_tx(presence_tx)
+         .with_connected(connected);
+@@ -158,6 +164,7 @@ pub(crate) fn build_source_set(
+     }
+     [
+         Some(boxed(hook_router)),
++        atb.map(boxed),
+         ClaudeCodeSource::default_paths().map(boxed),
+         AntigravitySource::default_paths().map(boxed),
+         CodexSource::default_paths().map(boxed),
+@@ -678,6 +685,7 @@ mod tests {
+         let home = tempfile::tempdir().unwrap();
+         let vars = [
+             ("CODEX_HOME", None),
++            ("PIXTUOID_ATB_DIR", None),
+             ("HOME", Some(home.path().as_os_str())),
+             ("USERPROFILE", Some(home.path().as_os_str())),
+         ];
+diff --git a/crates/pixtuoid/src/runtime/mod.rs b/crates/pixtuoid/src/runtime/mod.rs
+index c5d6bb507ad636c58fd0cfd898b5a33179ea032b..755f3467daeee073bac3aaad814bf1e7a923fe0f 100644
+--- a/crates/pixtuoid/src/runtime/mod.rs
++++ b/crates/pixtuoid/src/runtime/mod.rs
+@@ -3,6 +3,7 @@
+ //! and the headless summary formatter. The untestable async glue (reducer task, source spawn, Ctrl-C
+ //! loop) lives in `driver.rs`, which is excluded from coverage.
+
++mod atb;
+ pub(crate) mod driver;
+ pub(crate) mod gate;
+ pub(crate) mod pipeline;
