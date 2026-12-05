@@ -17,12 +17,14 @@ RECIPES = {
     "plan-build-test": ("plan", "implement", "test"),
     "plan-build-test-quality": ("plan", "implement", "test", "quality"),
     "document": ("document",),
+    "sdlc-design": ("plan", "design", "implement", "test", "review", "document"),
     "sdlc": ("plan", "implement", "test", "review", "document"),
 }
 
 AGENT_PHASES = {
     "prompt": "Answer the request in the handoff. Inspect the checkout as needed.",
     "plan": "Inspect the checkout. Specify the changes, affected paths, and checks for the builder.",
+    "design": "Propose the software or UI design, including alternatives, tradeoffs, and validation. Inspect the checkout without editing files.",
     "review": "Review the current changes against the criteria. Use repair for actionable defects.",
     "document": "Inspect the Git diff and phase evidence. For a clean checkout, inspect the requested revision or the latest commit. Return the documentation in the Markdown handoff field.",
 }

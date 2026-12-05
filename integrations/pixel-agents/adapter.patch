@@ -252,10 +252,10 @@ index 4f409487b7593ee8f3ec5ce29cf7627f4a39a11f..6c7ffde691a4998beb568169ebec3928
        // Inactive external agents stay alive so they can resume when
 diff --git a/server/src/toolbeltRuns.ts b/server/src/toolbeltRuns.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..9ffc85aa3db6e3e2c2c389ae5d5438dee29b2922
+index 0000000000000000000000000000000000000000..22c7440a35ee1a14427c76eec1c3188ab3954ca1
 --- /dev/null
 +++ b/server/src/toolbeltRuns.ts
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,154 @@
 +import { constants } from 'node:fs';
 +import { open, readdir } from 'node:fs/promises';
 +import * as path from 'node:path';
@@ -276,6 +276,7 @@ index 0000000000000000000000000000000000000000..9ffc85aa3db6e3e2c2c389ae5d5438de
 +    'prompt',
 +    'explore',
 +    'plan',
++    'design',
 +    'implement',
 +    'test',
 +    'quality',

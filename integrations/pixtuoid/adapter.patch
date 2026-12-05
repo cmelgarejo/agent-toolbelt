@@ -14,10 +14,10 @@ index 634c24a61264bbc34ecda82b01027e1eab3bb747..b5e625e9d7cffc6dab3d7d04b0ba9b92
  /// Which Task end arms b1 for `slot`; an unregistered source keeps the drain.
 diff --git a/crates/pixtuoid/src/runtime/atb.rs b/crates/pixtuoid/src/runtime/atb.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..265ca4eef2e705a5b4b01a14d0858b59bb1f821b
+index 0000000000000000000000000000000000000000..90521b66abfe9f599c5b733b614ce98dcbb4ae32
 --- /dev/null
 +++ b/crates/pixtuoid/src/runtime/atb.rs
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,305 @@
 +//! Opt-in reader for Agent Toolbelt's local, per-run status snapshots.
 +
 +use std::collections::{BTreeMap, BTreeSet};
@@ -41,6 +41,7 @@ index 0000000000000000000000000000000000000000..265ca4eef2e705a5b4b01a14d0858b59
 +    "prompt",
 +    "explore",
 +    "plan",
++    "design",
 +    "implement",
 +    "test",
 +    "quality",

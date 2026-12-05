@@ -300,6 +300,47 @@ print(answer)
         self.assertEqual(json.loads(self.cli("status", self.run_id, "--log", str(doc["log"])))["markdown"],
                          "# Changed answer")
 
+    def test_human_review_waits_for_exact_plan_and_design(self):
+        self.prepare_automated_run()
+        self.cli("workflow", "sdlc-design", "Write answer", "--human-review",
+                 "--check", self.check, "--plan", "agy", "--design", "agy",
+                 "--implement", "opencode", "--review", "pi", "--document", "pi", code=3)
+        self.run_id = self.stderr.splitlines()[0].removeprefix("Run ")
+        plan = json.loads(self.cli("status", self.run_id))["pending_approval"]
+        self.assertEqual(plan["phase"], "plan")
+        self.assertIn("approve", self.cli("report", self.run_id))
+        self.cli("resume", self.run_id, "--harness", "opencode", code=3)
+        self.cli("approve", self.run_id, "--log", str(plan["log"] + 50), code=2)
+        self.cli("workflow", "build-test", "--from", self.run_id, "--check", self.check, code=2)
+        self.assertIn("waiting for human approval", self.stderr)
+        self.assertEqual(self.cli("approve", self.run_id, "--log", str(plan["log"])), "design")
+        self.cli("resume", self.run_id, code=3)
+        design = json.loads(self.cli("status", self.run_id))["pending_approval"]
+        self.assertEqual(design["phase"], "design")
+        self.assertNotEqual(plan["log"], design["log"])
+        self.cli("approve", self.run_id, "--log", str(plan["log"]), code=2)
+        self.assertEqual((self.repo / "answer").read_text(), "before\n")
+        self.assertEqual([e["phase"] for e in self.events() if e["type"] == "attempt_started"],
+                         ["plan", "design"])
+        self.assertEqual(self.cli("approve", self.run_id, "--log", str(design["log"])), "implement")
+        self.assertEqual(self.cli("resume", self.run_id).splitlines(),
+                         ["test", "review", "document", "completed"])
+        self.assertEqual((self.repo / "answer").read_text(), "ready\n")
+        self.assertEqual([e["phase"] for e in self.events() if e["type"] == "approval_granted"],
+                         ["plan", "design"])
+
+    def test_optional_human_review_on_standard_sdlc(self):
+        self.prepare_automated_run()
+        self.cli("sdlc", "Write answer", "--human-review", "--check", self.check,
+                 "--plan", "agy", "--implement", "opencode",
+                 "--review", "pi", "--document", "pi", code=3)
+        self.run_id = self.stderr.splitlines()[0].removeprefix("Run ")
+        plan = json.loads(self.cli("status", self.run_id))["pending_approval"]
+        self.assertEqual(self.cli("approve", self.run_id, "--log", str(plan["log"])), "implement")
+        self.assertEqual(self.cli("resume", self.run_id).splitlines()[-1], "completed")
+        self.assertEqual([e["phase"] for e in self.events() if e["type"] == "approval_requested"],
+                         ["plan"])
+
     def test_build_test_reuses_plan_and_resume_keeps_saved_recipe(self):
         self.prepare_automated_run()
         self.assertEqual(self.cli("workflow", "plan", "Write answer", "--plan", "agy"), "completed")
