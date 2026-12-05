@@ -22,10 +22,19 @@ def github_repo(url):
     return match[1]
 
 
+class GitHubCommandError(ValueError):
+    """Keep the response available to callers that need its HTTP status."""
+
+    def __init__(self, message, output):
+        super().__init__(message)
+        self.output = output
+
+
 def gh(repo, *args):
     result = subprocess.run(["gh", *args], cwd=repo, capture_output=True, text=True)
     if result.returncode:
-        raise ValueError(result.stderr.strip() or f"gh {args[0]} exited with code {result.returncode}")
+        message = result.stderr.strip() or f"gh {args[0]} exited with code {result.returncode}"
+        raise GitHubCommandError(message, result.stdout)
     return result.stdout.strip()
 
 

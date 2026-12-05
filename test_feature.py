@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from feature import check_integration, coordinate, load_feature, run_feature, target_tip
+from publication import GitHubCommandError
 from run_worktree import git
 
 
@@ -94,16 +95,28 @@ class FeatureTest(unittest.TestCase):
             {"state": "MERGED", "mergeCommit": {"oid": prerequisite_merge}},
             {"state": "OPEN", "mergeStateStatus": "CLEAN"},
         ]
-        with patch("feature.view_pr", side_effect=views), \
-                patch("feature.gh", return_value="diverged") as github:
-            merged, statuses = coordinate(Path("."), "owner/repo", "main", tasks, base_tip)
-        self.assertEqual(merged, {})
-        github.assert_called_once_with(Path("."), "api",
-                                       f"repos/owner/repo/compare/{prerequisite_merge}...{base_tip}",
-                                       "--jq", ".status")
-        self.assertIn(f"api: main at {base_tip} lacks merge {prerequisite_merge}", statuses)
-        self.assertIn("ui: waiting for api", statuses)
-        self.assertIn("cli: waiting for api", statuses)
+        tasks.append(("docs", {}))
+        # Compare returns "diverged" for a shared base and can return 404
+        # when the target is replaced with unrelated history.
+        not_found = GitHubCommandError("Not Found", "HTTP/2.0 404 Not Found\n\n{}")
+        for comparison in ("HTTP/2.0 200 OK\n\ndiverged", not_found):
+            with self.subTest(comparison=comparison), \
+                    patch("feature.view_pr", side_effect=views), \
+                    patch("feature.gh", side_effect=[comparison]) as github:
+                merged, statuses = coordinate(Path("."), "owner/repo", "main", tasks, base_tip)
+            self.assertEqual(merged, {})
+            github.assert_called_once_with(Path("."), "api",
+                                           f"repos/owner/repo/compare/{prerequisite_merge}...{base_tip}",
+                                           "--include", "--jq", ".status")
+            self.assertIn(f"api: merge {prerequisite_merge} is unverified at main {base_tip}", statuses)
+            self.assertIn("ui: waiting for api", statuses)
+            self.assertIn("cli: waiting for api", statuses)
+            self.assertIn("docs: ready for development or PR registration", statuses)
+
+        forbidden = GitHubCommandError("Forbidden", "HTTP/2.0 403 Forbidden\n\n{}")
+        with patch("feature.view_pr", side_effect=views), patch("feature.gh", side_effect=forbidden):
+            with self.assertRaises(GitHubCommandError):
+                coordinate(Path("."), "owner/repo", "main", tasks, base_tip)
 
     def test_fetch_uses_the_advertised_sha_and_reports_target_movement(self):
         revision = "a" * 40
@@ -219,6 +232,11 @@ class FeatureTest(unittest.TestCase):
             merge = git(repo, "rev-parse", "HEAD")
             git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                 "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Advance remote target")
+            git(repo, "push", "origin", "main")
+            shallow = Path(directory) / "shallow"
+            git(repo, "clone", "--quiet", "--branch", "main", "--depth=1", remote.as_uri(), str(shallow))
+            git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Advance beyond shallow clone")
             git(repo, "push", "origin", "main", f"{merge}:refs/heads/archive/refs/heads/main")
             revision = git(repo, "rev-parse", "HEAD")
             advertised = git(repo, "ls-remote", "origin", "refs/heads/main")
@@ -243,10 +261,9 @@ class FeatureTest(unittest.TestCase):
             self.assertEqual(git(repo, "rev-parse", "HEAD"), local_head)
             self.assertEqual(git(repo, "worktree", "list", "--porcelain"), worktrees)
 
-            shallow = Path(directory) / "shallow"
-            git(repo, "clone", "--quiet", "--branch", "main", "--depth=1", remote.as_uri(), str(shallow))
-            with self.assertRaises(ValueError):
-                git(shallow, "cat-file", "-e", merge)
+            for absent in (merge, revision):
+                with self.assertRaises(ValueError):
+                    git(shallow, "cat-file", "-e", absent)
             manifest = Path(directory) / "feature.json"
             manifest.write_text(json.dumps({
                 "base": "main", "check": check,
@@ -258,6 +275,6 @@ class FeatureTest(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(run_feature(["integrate", str(manifest), "--repo", str(shallow)]), 0)
             api.assert_called_once_with(shallow, "api", f"repos/owner/repo/compare/{merge}...{revision}",
-                                        "--jq", ".status")
+                                        "--include", "--jq", ".status")
             self.assertIn(f"Feature verified at {revision}", output.getvalue())
             self.assertEqual(git(shallow, "rev-parse", "--is-shallow-repository"), "true")

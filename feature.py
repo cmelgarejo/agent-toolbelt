@@ -8,7 +8,7 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 
-from publication import gh, github_repo
+from publication import GitHubCommandError, gh, github_repo
 from run_worktree import git
 
 
@@ -72,8 +72,17 @@ def view_pr(repo, target, base, task):
 def includes(repo, target, ancestor, revision):
     if ancestor == revision:
         return True
-    status = gh(repo, "api", f"repos/{target}/compare/{ancestor}...{revision}", "--jq", ".status")
-    return status in ("ahead", "identical")
+    endpoint = f"repos/{target}/compare/{ancestor}...{revision}"
+    try:
+        response = gh(repo, "api", endpoint, "--include", "--jq", ".status")
+    except GitHubCommandError as error:
+        status_line = error.output.partition("\n")[0]
+        if re.match(r"HTTP/\S+ 404(?: |$)", status_line):
+            # A missing or unrelated commit cannot satisfy an ancestry check.
+            return False
+        raise
+    comparison = response.rsplit("\n", 1)[-1]
+    return comparison in ("ahead", "identical")
 
 
 def merged_commit(view, task):
@@ -112,7 +121,7 @@ def coordinate(repo, target, base, tasks, base_revision):
                 statuses.append(f"{name}: waiting for the merge commit for PR #{task['pr']}")
                 continue
             if not includes(repo, target, commit, base_revision):
-                statuses.append(f"{name}: {base} at {base_revision} lacks merge {commit}")
+                statuses.append(f"{name}: merge {commit} is unverified at {base} {base_revision}")
                 continue
             merged[name] = commit
             statuses.append(f"{name}: merged PR #{task['pr']} at {commit}")
