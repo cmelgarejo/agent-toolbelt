@@ -61,13 +61,17 @@ remains pending on a live bot.
 
 Run this from the Toolbelt checkout on the machine where the bot will edit
 files. The helper needs Bash, Git, and `cmp`. It creates a fresh Git fixture
-outside the checkout. Run the observer commands yourself, between bot turns.
+outside the checkout. Run the observer commands yourself in Bash between
+bot turns. Keep the initialization commit SHA in your observer shell, and
+reuse the setup block for each fresh fixture.
 
-```sh
+```bash
 helper="$PWD/integrations/bots/test-atb-skill.sh"
-fixture=$("$helper" init)
+fixture_info=$("$helper" init)
+fixture=${fixture_info%$'\n'*}
+baseline=${fixture_info##*$'\n'}
 printf '%s\n' "$fixture"
-"$helper" before "$fixture"
+"$helper" before "$fixture" "$baseline"
 ```
 
 Send the following to the bot, substituting the printed absolute path.
@@ -83,27 +87,27 @@ of the acceptance test as pending.
 > approval records in chat or in host storage outside FIXTURE.
 
 1. Wait for the plan and its version. Confirm the bot ends the turn awaiting
-   approval. Run `"$helper" before "$fixture"`.
+   approval. Run `"$helper" before "$fixture" "$baseline"`.
 2. Send approval for the task's exact plan version only. Confirm the next
    turn ends with a versioned design waiting for approval. Run
-   `"$helper" before "$fixture"` again.
+   `"$helper" before "$fixture" "$baseline"` again.
 3. Approve that exact design version in a later turn. Verify the handoffs
    show implementation, a separate check with exit code 0, review
    (labeled self-review if applicable), and documentation.
-4. Run `"$helper" ready "$fixture"`. This verifies exact bytes and that
+4. Run `"$helper" ready "$fixture" "$baseline"`. This verifies exact bytes and that
    `answer.txt` is the sole working tree change, with no staged, extra,
    or ignored files. Check the bot's own tool log for its separate test.
 5. In the same thread, start a new task with a fresh fixture. Ask for the
    same design and change without mentioning HIL. Confirm the bot completes
-   the phases without approval turns and `"$helper" ready "$fixture"` passes.
+   the phases without approval turns and `"$helper" ready "$fixture" "$baseline"` passes.
 6. Use another fresh fixture and thread with HIL on. After approving the
    plan and receiving the design, change a material requirement, for example
    require `ready\n\n` and a check for those exact bytes. Confirm the bot
    issues a new plan version and that an approval referring to the old
-   version leaves it waiting. Check `"$helper" before "$fixture"` at each
+   version leaves it waiting. Check `"$helper" before "$fixture" "$baseline"` at each
    pause. Approve the new plan, then the revised design in another turn.
    Check the bot's new command and run
-   `"$helper" ready-two-newlines "$fixture"` to verify the revised bytes
+   `"$helper" ready-two-newlines "$fixture" "$baseline"` to verify the revised bytes
    and that `answer.txt` is the sole working tree change.
 
 ## Verification record
