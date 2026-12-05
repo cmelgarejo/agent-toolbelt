@@ -17,8 +17,9 @@ git add atb.toml answer.txt
 git -c user.name='ATB Test' -c user.email='atb-test@example.invalid' commit -qm 'Add HIL fixture'
 
 rc=0
-atb workflow sdlc-design --human-review --worktree \
+atb workflow sdlc-design \
   'Change only answer.txt to ready followed by one newline. Give a short plan and design for the change.' \
+  --human-review --worktree \
   --criterion 'answer.txt contains exactly ready followed by one newline' \
   --check 'printf "ready\n" | cmp -s - answer.txt' 2>&1 | tee "$ROOT/run.log" || rc=$?
 if [ "$rc" -ne 3 ]; then
