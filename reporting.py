@@ -134,13 +134,16 @@ def render_pr_body(run, changed_paths):
         ("Risks, rollout, and rollback", pr.get("rollout") or "No rollout or rollback details were recorded."),
     ]
     for title, text in sections:
-        if text:
-            lines.extend(("", f"## {title}", "", text))
+        if text or (title == "Changes" and changed_paths):
+            lines.extend(("", f"## {title}"))
+            if text:
+                lines.extend(("", text))
         if title == "Changes" and changed_paths:
             lines.extend(("", "### Changed files", ""))
             for path in changed_paths:
                 escaped = path.replace("\\", r"\\").replace("\r", r"\r").replace("\n", r"\n")
-                lines.append(f"- {code_span(escaped)}")
+                printable = escaped.encode("utf-8", errors="backslashreplace").decode("utf-8")
+                lines.append(f"- {code_span(printable)}")
 
     if run["criteria"]:
         lines.extend(("", "## Acceptance criteria", "", *(f"- {item}" for item in run["criteria"])))
@@ -168,7 +171,8 @@ def render_pr_body(run, changed_paths):
     worktree = run.get("worktree") or {}
     paths = {run.get("repo"), worktree.get("path"), worktree.get("source")}
     for path in sorted((path for path in paths if path and path != "/"), key=len, reverse=True):
-        body = body.replace(path, ".")
+        boundary = r"""(?=$|[/\s"'`<>()[\]{}])"""
+        body = re.sub(re.escape(path) + boundary, ".", body)
     return body
 
 
@@ -178,6 +182,7 @@ def fence_length(value):
 
 def code_span(value):
     fence = "`" * fence_length(value)
-    if value.startswith("`") or value.endswith("`"):
+    if (value.startswith("`") or value.endswith("`")
+            or (value.startswith(" ") and value.endswith(" ") and value.strip(" "))):
         value = f" {value} "
     return f"{fence}{value}{fence}"

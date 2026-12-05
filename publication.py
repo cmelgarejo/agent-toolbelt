@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -98,10 +99,10 @@ def draft_diff(repo, base):
 
 def pr_body(run, repo, base, commit=None):
     revisions = (base, commit) if commit else (base,)
-    paths = git(repo, "diff", "--name-only", "--no-renames", "-z", *revisions, "--").split("\0")
+    paths = git(repo, "diff", "--name-only", "--no-renames", "-z", *revisions, "--", raw=True)
     if commit is None:
-        paths.extend(git(repo, "ls-files", "-z", "--others", "--exclude-standard").split("\0"))
-    return render_pr_body(run, sorted(set(paths) - {""}))
+        paths += git(repo, "ls-files", "-z", "--others", "--exclude-standard", raw=True)
+    return render_pr_body(run, sorted(set(os.fsdecode(paths).split("\0")) - {""}))
 
 
 def existing_pr(repo, target, branch, base, commit):

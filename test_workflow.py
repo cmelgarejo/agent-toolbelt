@@ -687,12 +687,19 @@ class PRDescriptionTest(unittest.TestCase):
         sections = {field: "Fixture section" for field in PR_FIELDS}
         self.assertEqual(handoff_details({**handoff, "pr": sections}, "document")["pr"], sections)
 
-    def test_legacy_description_renders_multiline_path_on_one_line(self):
+    def test_legacy_description_preserves_paths_and_changes_heading(self):
         from reporting import render_pr_body
 
-        run = {"history": [], "request": "Update release notes", "criteria": []}
-        body = render_pr_body(run, ["notes\n\nrelease.md"])
+        run = {
+            "history": [{"type": "checked", "check": "test", "passed": True,
+                         "exit_code": 0, "command": "python /tmp/app-tools/check.py /tmp/app/test.py"}],
+            "request": "Update release notes", "criteria": [], "repo": "/tmp/app",
+        }
+        body = render_pr_body(run, ["notes\n\nrelease.md", " notes.txt "])
         self.assertIn(r"- `notes\n\nrelease.md`", body.splitlines())
+        self.assertIn("- `  notes.txt  `", body.splitlines())
+        self.assertIn("## Changes\n\n### Changed files", body)
+        self.assertIn("python /tmp/app-tools/check.py ./test.py", body)
         self.assertIn("Update release notes", body)
 
 
