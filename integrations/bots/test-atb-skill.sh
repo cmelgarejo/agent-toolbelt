@@ -40,6 +40,18 @@ if [[ $(pwd -P) != "$(fixture_git rev-parse --show-toplevel)" ||
   exit 1
 fi
 
+# An empty or ignored directory is still a change to this fixture.
+shopt -s dotglob nullglob
+for entry in ./*; do
+  case $entry in
+    ./.git|./answer.txt) ;;
+    *)
+      printf 'Unexpected fixture entry: %s\n' "$entry" >&2
+      exit 1
+      ;;
+  esac
+done
+
 expected_status=''
 if [[ $expected != before ]]; then
   expected_status=' M answer.txt'
