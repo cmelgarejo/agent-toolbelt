@@ -300,6 +300,36 @@ print(answer)
         self.assertEqual(json.loads(self.cli("status", self.run_id, "--log", str(doc["log"])))["markdown"],
                          "# Changed answer")
 
+    def test_hil_mac_script_starts_an_isolated_run_and_pauses(self):
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        codex = bin_dir / "codex"
+        codex.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -B -c '"
+                         """import json, sys
+from pathlib import Path
+
+if sys.argv[1:] == ["--version"]:
+    print("codex fixture")
+else:
+    prompt = sys.stdin.read()
+    handoff = json.loads(prompt.split("Return a JSON file: ")[-1].splitlines()[0])
+    args = sys.argv[1:]
+    Path(args[args.index("--output-last-message") + 1]).write_text(json.dumps(handoff))
+' "$@"
+""")
+        codex.chmod(0o755)
+        env = dict(self.env, PATH=str(bin_dir) + os.pathsep + self.env["PATH"],
+                   ATB_REPO=str(CLI.parent), PYTHON=sys.executable, TMPDIR=str(self.root))
+        script = CLI.parent / "scripts" / "test-atb-hil-mac.sh"
+        result = subprocess.run(["bash", script], cwd=self.repo, env=env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Waiting for human approval of plan", result.stdout)
+        fixture = next(self.root.glob("atb-hil.*"))
+        self.assertEqual((fixture / "project" / "answer.txt").read_bytes(), b"before\n")
+        worktree = next((fixture / "state" / "worktrees").iterdir())
+        self.assertEqual((worktree / "answer.txt").read_bytes(), b"before\n")
+
     def test_human_review_waits_for_exact_plan_and_design(self):
         self.prepare_automated_run()
         self.cli("workflow", "sdlc-design", "Write answer", "--human-review",

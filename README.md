@@ -48,7 +48,7 @@ Find the documentation handoff's log ID in `atb status <run-id> --events` and re
 Use `--human-review` to pause an SDLC run after saving its plan. The `sdlc-design` workflow adds a design phase and, with the same flag, pauses again after saving the proposed design.
 
 ```sh
-atb workflow sdlc-design --human-review --worktree "Add a health endpoint" --check 'python3 -m unittest'
+atb workflow sdlc-design "Add a health endpoint" --human-review --worktree --check 'python3 -m unittest'
 atb report "$RUN"
 atb status "$RUN" --log "$LOG"
 atb approve "$RUN" --log "$LOG"
