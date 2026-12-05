@@ -56,12 +56,12 @@ Include the split and integration check in the versioned plan when HIL is on.
   the intended branch, its prerequisites are merged and included in the
   reviewed head, and its required checks and reviews pass. Recheck stale or
   changed heads, conflicts, and branch protection before progressing.
-- Keep merge decisions with the orchestrator. When authorized, merge
-  eligible PRs in dependency order through the repository's normal controls,
-  pinning each merge to its reviewed head when the tool supports it. If
-  someone else must merge, record the eligible PRs and wait for observable
-  merge results before unblocking dependents. Preserve progress and report
-  the specific blocker when a PR cannot merge.
+- Keep merge decisions with the orchestrator. Automate a merge only when
+  authorized and the repository tool can enforce both the intended target
+  branch and the reviewed head at merge time. Otherwise, record the eligible
+  PR and ask the operator to verify the target and merge it in the repository
+  UI. Wait for observable merge results before unblocking dependents.
+  Preserve progress and report the specific blocker when a PR cannot merge.
 - After the merges, confirm every planned PR is included in the target
   branch. Run the feature-level check from a clean checkout of its resulting
   revision and record the commit, command, result, and remaining issues.
