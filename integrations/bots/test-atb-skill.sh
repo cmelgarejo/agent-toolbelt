@@ -6,16 +6,23 @@ local_git_vars=$(git rev-parse --local-env-vars)
 while IFS= read -r variable; do
   unset "$variable"
 done <<< "$local_git_vars"
+# Keep operator defaults out of the fixture's raw-byte comparisons.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1
 export GIT_NO_REPLACE_OBJECTS=1
+
+fixture_git() {
+  git -c core.attributesFile=/dev/null "$@"
+}
 
 if [[ $# -eq 1 && $1 == init ]]; then
   fixture=$(mktemp -d "${TMPDIR:-/tmp}/atb-bot-skill.XXXXXXXX")
-  git -C "$fixture" init -q --template=
+  fixture=$(cd -- "$fixture" && pwd -P)
+  fixture_git -C "$fixture" init -q --template=
   printf 'before\n' > "$fixture/answer.txt"
-  git -C "$fixture" -c core.autocrlf=false -c core.safecrlf=false add -f -- answer.txt
-  git -C "$fixture" -c user.name='ATB Test' -c user.email='atb-test@example.invalid' \
+  fixture_git -C "$fixture" -c core.autocrlf=false -c core.safecrlf=false add -f -- answer.txt
+  fixture_git -C "$fixture" -c user.name='ATB Test' -c user.email='atb-test@example.invalid' \
     -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm 'Initialize bot skill fixture'
-  baseline=$(git -C "$fixture" rev-parse --verify HEAD)
+  baseline=$(fixture_git -C "$fixture" rev-parse --verify HEAD)
   printf '%s\n' "$fixture" "$baseline"
   exit
 fi
@@ -27,8 +34,8 @@ fi
 
 expected=$1
 cd -- "$2"
-if [[ $(pwd -P) != "$(git rev-parse --show-toplevel)" ||
-      $(git rev-parse --verify HEAD) != "$3" ]]; then
+if [[ $(pwd -P) != "$(fixture_git rev-parse --show-toplevel)" ||
+      $(fixture_git rev-parse --verify HEAD) != "$3" ]]; then
   printf 'Expected the fixture root with its original HEAD.\n' >&2
   exit 1
 fi
@@ -44,8 +51,8 @@ expected_bytes() {
     *) printf '%s\n' "$expected" ;;
   esac
 }
-index_entry=$(git ls-files -v -- answer.txt)
-status=$(git -c core.autocrlf=false -c core.safecrlf=false -c core.filemode=true status --porcelain=v1 --untracked-files=all --ignored)
+index_entry=$(fixture_git ls-files -v -- answer.txt)
+status=$(fixture_git -c core.autocrlf=false -c core.safecrlf=false -c core.filemode=true status --porcelain=v1 --untracked-files=all --ignored)
 if [[ $index_entry != "H answer.txt" || $status != "$expected_status" ]] ||
    [[ ! -f answer.txt || -L answer.txt || -x answer.txt ]] ||
    ! expected_bytes | cmp -s - answer.txt; then
