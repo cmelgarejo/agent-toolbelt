@@ -180,7 +180,8 @@ commands leave the merge action to the operator in GitHub.
 An eligible PR must be open and clean in GitHub, and its reviewed head
 must include its prerequisite merge commits. ATB also checks that those
 merges still belong to the current target history before unblocking any
-dependents. If a head changes, review it
+dependents. If a head changes, that task and its dependents stay blocked
+while independent tasks can still be evaluated. Review the new head
 before updating the manifest. Rerun after resolving conflicts or when a
 pending merge is confirmed.
 

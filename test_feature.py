@@ -112,15 +112,44 @@ class FeatureTest(unittest.TestCase):
         git_call.assert_called_once_with(Path("."), "fetch", "--no-tags", "--no-write-fetch-head",
                                          "origin", revision)
 
-    def test_rejects_head_change_before_merging_any_pr(self):
-        tasks = [("api", {"pr": 1, "head": "1" * 40}),
-                 ("ui", {"pr": 2, "head": "2" * 40})]
-        views = [json.dumps({"baseRefName": "main", "headRefOid": head,
-                             "isCrossRepository": False}) for head in ("1" * 40, "3" * 40)]
-        with patch("feature.gh", side_effect=views) as github:
-            with self.assertRaisesRegex(ValueError, "head changed"):
-                coordinate(Path("."), "owner/repo", "main", tasks, "a" * 40)
-        self.assertEqual(github.call_count, 2)
+    def test_stale_head_blocks_dependents_but_reports_independent_readiness(self):
+        tasks = {
+            "api": {"pr": 1, "head": "1" * 40},
+            "ui": {"depends_on": ["api"]},
+            "docs": {"pr": 2, "head": "2" * 40},
+            "cli": {},
+        }
+        views = [
+            json.dumps({"baseRefName": "main", "headRefOid": head, "isCrossRepository": False,
+                        "state": "OPEN", "mergeStateStatus": "CLEAN"})
+            for head in ("3" * 40, "2" * 40)
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "feature.json"
+            manifest.write_text(json.dumps({"base": "main", "check": "true", "tasks": tasks}))
+            for action, expected_code in (("status", 0), ("integrate", 1)):
+                with self.subTest(action=action), \
+                        patch("feature.git", return_value="https://github.com/owner/repo"), \
+                        patch("feature.target_tip", return_value="a" * 40), \
+                        patch("feature.gh", side_effect=views) as github, \
+                        patch("feature.check_integration") as check, \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(run_feature([action, str(manifest)]), expected_code)
+                    self.assertIn("api: blocked (PR #1 head changed", output.getvalue())
+                    self.assertIn("ui: waiting for api", output.getvalue())
+                    self.assertIn("docs: PR #2 ready to merge in GitHub", output.getvalue())
+                    self.assertIn("cli: ready for development or PR registration", output.getvalue())
+                    self.assertEqual(github.call_count, 2)
+                    check.assert_not_called()
+
+    def test_manifest_rejects_duplicate_task_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "feature.json"
+            manifest.write_text(
+                '{"base":"main","check":"true","tasks":{"api":{"pr":1},"api":{"pr":2}}}'
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate feature manifest key 'api'"):
+                load_feature(manifest)
 
     def test_integration_checks_remote_tree_without_touching_local_changes(self):
         with tempfile.TemporaryDirectory() as directory:

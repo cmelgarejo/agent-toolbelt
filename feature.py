@@ -16,8 +16,21 @@ SHA = re.compile(r"[a-f0-9]{40}")
 PR_FIELDS = "baseRefName,headRefOid,isCrossRepository,mergeCommit,mergeStateStatus,state"
 
 
+class PRRegistrationMismatch(ValueError):
+    """A PR no longer matches the feature manifest."""
+
+
+def unique_fields(pairs):
+    fields = {}
+    for name, value in pairs:
+        if name in fields:
+            raise ValueError(f"Duplicate feature manifest key {name!r}")
+        fields[name] = value
+    return fields
+
+
 def load_feature(path):
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
     if (not isinstance(data, dict) or not isinstance(data.get("base"), str)
             or not isinstance(data.get("check"), str) or not data["check"].strip()
             or not isinstance(data.get("tasks"), dict) or not data["tasks"]):
@@ -50,9 +63,9 @@ def view_pr(repo, target, base, task):
     pr = task["pr"]
     view = json.loads(gh(repo, "pr", "view", str(pr), "--repo", target, "--json", PR_FIELDS))
     if view["baseRefName"] != base or view["isCrossRepository"]:
-        raise ValueError(f"PR #{pr} must target {target}:{base} from the same repository")
+        raise PRRegistrationMismatch(f"PR #{pr} must target {target}:{base} from the same repository")
     if view["headRefOid"] != task["head"]:
-        raise ValueError(f"PR #{pr} head changed; review the new head before updating the manifest")
+        raise PRRegistrationMismatch(f"PR #{pr} head changed; review the new head before updating the manifest")
     return view
 
 
@@ -74,17 +87,20 @@ def merged_commit(view, name, task):
 
 
 def coordinate(repo, target, base, tasks, base_revision):
-    views = {name: view_pr(repo, target, base, task) for name, task in tasks if "pr" in task}
     merged = {}
     for name, task in tasks:
-        view = views.get(name)
         deps = task.get("depends_on", [])
         waiting = [dep for dep in deps if dep not in merged]
         if waiting:
             print(f"{name}: waiting for {', '.join(waiting)}", flush=True)
             continue
-        if view is None:
+        if "pr" not in task:
             print(f"{name}: ready for development or PR registration", flush=True)
+            continue
+        try:
+            view = view_pr(repo, target, base, task)
+        except PRRegistrationMismatch as error:
+            print(f"{name}: blocked ({error})", flush=True)
             continue
         missing = [dep for dep in deps if not includes(repo, target, merged[dep], task["head"])]
         if missing:
@@ -165,7 +181,7 @@ def run_feature(argv):
         if args.action == "status":
             return 0
         if len(merged) != len(tasks):
-            print("Integration pending until all feature PRs are merged.")
+            print("Integration pending until all feature PRs are verified in the target history.")
             return 1
         return check_integration(args.repo, base, check, revision)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
