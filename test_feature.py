@@ -144,6 +144,9 @@ class FeatureTest(unittest.TestCase):
             advertised = git(repo, "ls-remote", "origin", "refs/heads/main")
             self.assertEqual(len(advertised.splitlines()), 2)
             self.assertEqual(target_tip(repo, "main"), revision)
+            unicode_branch = "release\u2028notes"
+            git(repo, "push", "origin", f"{merge}:refs/heads/{unicode_branch}")
+            self.assertEqual(target_tip(repo, unicode_branch), merge)
             check = f'test "$(git rev-parse HEAD)" = {revision} && test "$(cat answer)" = ready'
             answer.write_text("local commit\n")
             git(repo, "add", "answer")

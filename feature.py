@@ -115,7 +115,7 @@ def target_tip(repo, base):
     result = git(repo, "ls-remote", "--exit-code", "origin", ref)
     # Git matches the pattern against refname tails. Select the exact ref.
     matches = []
-    for row in result.splitlines():
+    for row in result.split("\n"):
         revision, _, advertised_ref = row.partition("\t")
         if advertised_ref == ref:
             matches.append(revision)
