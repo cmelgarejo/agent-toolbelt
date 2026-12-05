@@ -184,9 +184,10 @@ dependents. If a head changes, review it
 before updating the manifest. Rerun after resolving conflicts or when a
 pending merge is confirmed.
 
-After every planned PR is merged, ATB checks that the target contains all
-merge commits and runs the manifest's check in a temporary detached
-worktree at the target revision. A failed check or an incomplete feature
+After every planned PR is merged, ATB uses GitHub ancestry to verify that
+the target revision contains all merge commits. It runs the manifest's
+check in a temporary detached worktree at that same SHA, including from a
+shallow clone. A failed check or an incomplete feature
 returns exit code 1. If the target changes during the check, rerun on the
 new tip. Keep the manifest and command output with the feature handoff.
 

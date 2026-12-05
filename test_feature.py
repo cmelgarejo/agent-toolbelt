@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from feature import check_integration, coordinate, load_feature
+from feature import check_integration, coordinate, load_feature, run_feature
 from run_worktree import git
 
 
@@ -49,21 +49,18 @@ class FeatureTest(unittest.TestCase):
                 "mergeCommit": {"oid": api_merge} if merged else None,
             })
 
-        with patch("feature.gh", side_effect=github), patch("feature.target_tip", return_value=api_merge), \
-                contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks), {})
+        with patch("feature.gh", side_effect=github), contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks, api_merge), {})
             self.assertIn("docs: PR #2 ready to merge in GitHub", output.getvalue())
             self.assertIn("ui: waiting for api", output.getvalue())
             api_merged = True
-            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks), {"api": api_merge})
+            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks, api_merge), {"api": api_merge})
             self.assertIn("reviewed head lacks prerequisite merges", output.getvalue())
             compare_status = "ahead"
-            coordinate(Path("."), "owner/repo", "main", tasks)
+            coordinate(Path("."), "owner/repo", "main", tasks, api_merge)
             self.assertIn("ui: PR #3 ready to merge in GitHub", output.getvalue())
 
     def test_waits_for_consistent_dependency_merge_evidence(self):
-        from feature import run_feature
-
         sha = "1" * 40
         tasks = {"api": {"pr": 1, "head": sha},
                  "ui": {"pr": 2, "head": sha, "depends_on": ["api"]}}
@@ -74,6 +71,7 @@ class FeatureTest(unittest.TestCase):
             for api in ({"state": "OPEN", "mergeStateStatus": "CLEAN"},
                         {"state": "MERGED", "mergeCommit": {"oid": None}}):
                 with self.subTest(api=api), patch("feature.git", return_value="https://github.com/owner/repo"), \
+                        patch("feature.target_tip", return_value=sha), \
                         patch("feature.view_pr", side_effect=[api, dependent]), \
                         patch("feature.check_integration") as check, \
                         contextlib.redirect_stdout(io.StringIO()) as output:
@@ -94,10 +92,10 @@ class FeatureTest(unittest.TestCase):
             {"state": "MERGED", "mergeCommit": {"oid": prerequisite_merge}},
             {"state": "OPEN", "mergeStateStatus": "CLEAN"},
         ]
-        with patch("feature.view_pr", side_effect=views), patch("feature.target_tip", return_value=base_tip), \
+        with patch("feature.view_pr", side_effect=views), \
                 patch("feature.gh", return_value="diverged") as github, \
                 contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks), {})
+            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks, base_tip), {})
         github.assert_called_once_with(Path("."), "api",
                                        f"repos/owner/repo/compare/{prerequisite_merge}...{base_tip}",
                                        "--jq", ".status")
@@ -107,10 +105,10 @@ class FeatureTest(unittest.TestCase):
 
     def test_fetch_uses_the_advertised_sha_and_reports_target_movement(self):
         revision = "a" * 40
-        with patch("feature.target_tip", side_effect=[revision, "b" * 40]), \
+        with patch("feature.target_tip", return_value="b" * 40), \
                 patch("feature.git", side_effect=ValueError("commit unavailable")) as git_call:
             with self.assertRaisesRegex(ValueError, "Target changed before the integration check"):
-                check_integration(Path("."), "main", "true", {})
+                check_integration(Path("."), "main", "true", revision)
         git_call.assert_called_once_with(Path("."), "fetch", "--no-tags", "--no-write-fetch-head",
                                          "origin", revision)
 
@@ -121,7 +119,7 @@ class FeatureTest(unittest.TestCase):
                              "isCrossRepository": False}) for head in ("1" * 40, "3" * 40)]
         with patch("feature.gh", side_effect=views) as github:
             with self.assertRaisesRegex(ValueError, "head changed"):
-                coordinate(Path("."), "owner/repo", "main", tasks)
+                coordinate(Path("."), "owner/repo", "main", tasks, "a" * 40)
         self.assertEqual(github.call_count, 2)
 
     def test_integration_checks_remote_tree_without_touching_local_changes(self):
@@ -138,6 +136,9 @@ class FeatureTest(unittest.TestCase):
             git(repo, "add", "answer")
             git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                 "-c", "commit.gpgsign=false", "commit", "-m", "Add answer")
+            merge = git(repo, "rev-parse", "HEAD")
+            git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Advance remote target")
             git(repo, "push", "origin", "main")
             revision = git(repo, "rev-parse", "HEAD")
             answer.write_text("local commit\n")
@@ -150,8 +151,27 @@ class FeatureTest(unittest.TestCase):
             worktrees = git(repo, "worktree", "list", "--porcelain")
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(check_integration(repo, "main", "test \"$(cat answer)\" = ready",
-                                                   {"api": revision}), 0)
+                                                   revision), 0)
             self.assertIn(f"Feature verified at {revision}", output.getvalue())
             self.assertEqual(answer.read_text(), "local\n")
             self.assertEqual(git(repo, "rev-parse", "HEAD"), local_head)
             self.assertEqual(git(repo, "worktree", "list", "--porcelain"), worktrees)
+
+            shallow = Path(directory) / "shallow"
+            git(repo, "clone", "--quiet", "--branch", "main", "--depth=1", remote.as_uri(), str(shallow))
+            with self.assertRaises(ValueError):
+                git(shallow, "cat-file", "-e", merge)
+            manifest = Path(directory) / "feature.json"
+            manifest.write_text(json.dumps({
+                "base": "main", "check": 'test "$(cat answer)" = ready',
+                "tasks": {"api": {"pr": 1, "head": "1" * 40}},
+            }))
+            view = {"state": "MERGED", "mergeCommit": {"oid": merge}}
+            with patch("feature.github_repo", return_value="owner/repo"), \
+                    patch("feature.view_pr", return_value=view), patch("feature.gh", return_value="ahead") as api, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(run_feature(["integrate", str(manifest), "--repo", str(shallow)]), 0)
+            api.assert_called_once_with(shallow, "api", f"repos/owner/repo/compare/{merge}...{revision}",
+                                        "--jq", ".status")
+            self.assertIn(f"Feature verified at {revision}", output.getvalue())
+            self.assertEqual(git(shallow, "rev-parse", "--is-shallow-repository"), "true")

@@ -73,10 +73,9 @@ def merged_commit(view, name, task):
     return commit
 
 
-def coordinate(repo, target, base, tasks):
+def coordinate(repo, target, base, tasks, base_revision):
     views = {name: view_pr(repo, target, base, task) for name, task in tasks if "pr" in task}
     merged = {}
-    base_revision = None
     for name, task in tasks:
         view = views.get(name)
         deps = task.get("depends_on", [])
@@ -98,8 +97,6 @@ def coordinate(repo, target, base, tasks):
             commit = merged_commit(view, name, task)
             if commit is None:
                 continue
-            if base_revision is None:
-                base_revision = target_tip(repo, base)
             if not includes(repo, target, commit, base_revision):
                 print(f"{name}: {base} at {base_revision} lacks merge {commit}", flush=True)
                 continue
@@ -121,17 +118,14 @@ def target_tip(repo, base):
     return revision
 
 
-def check_integration(repo, base, check, merged):
-    revision = target_tip(repo, base)
+def check_integration(repo, base, check, revision):
+    """Run the manifest check at the target SHA already validated by coordinate."""
     try:
         git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "origin", revision)
     except ValueError:
         if target_tip(repo, base) != revision:
             raise ValueError("Target changed before the integration check; rerun against the current tip") from None
         raise
-    for commit in merged.values():
-        if git(repo, "merge-base", commit, revision) != commit:
-            raise ValueError(f"Target {revision} does not contain merge {commit}")
 
     with TemporaryDirectory(prefix="atb-feature-") as directory:
         checkout = Path(directory) / "checkout"
@@ -160,12 +154,13 @@ def run_feature(argv):
         base, check, tasks = load_feature(args.manifest)
         git(args.repo, "check-ref-format", f"refs/heads/{base}")
         target = github_repo(git(args.repo, "remote", "get-url", "origin"))
-        merged = coordinate(args.repo, target, base, tasks)
+        revision = target_tip(args.repo, base)
+        merged = coordinate(args.repo, target, base, tasks, revision)
         if args.action == "status":
             return 0
         if len(merged) != len(tasks):
             print("Integration pending until all feature PRs are merged.")
             return 1
-        return check_integration(args.repo, base, check, merged)
+        return check_integration(args.repo, base, check, revision)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(2, f"atb: {error}\n")
