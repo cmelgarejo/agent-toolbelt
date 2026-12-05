@@ -157,6 +157,19 @@ fix that materially changes an approved proposal.
 Summarize the change, affected files, test evidence, review outcome, and any
 pending items. Mark the task complete only when the criteria are verified.
 
+When publishing a PR, prepare a reviewer-facing description for the change
+type, such as feature, bug fix, incident fix, or hotfix. Include context and
+impact, the solution and concrete changes, and steps to test the PR with
+setup and expected results. For a defect, explain the root cause and its
+evidence, and describe how to reproduce the original behavior on the base
+revision. Identify unknown causes and unverified reproduction steps. For a
+feature, describe the prior behavior and the need for the change. Include
+compatibility, rollout, monitoring, and rollback details where relevant.
+List the checks actually run and their observed outcomes separately from
+suggested steps. Use relevant issue links and omit private paths, credentials,
+and raw logs. For a feature split across PRs, include dependencies and the
+integration check in the orchestrator's handoff.
+
 ## Handoff and resume
 
 After each phase, record the task reference, workspace, current phase and
