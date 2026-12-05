@@ -9,11 +9,11 @@ done <<< "$local_git_vars"
 
 if [[ $# -eq 1 && $1 == init ]]; then
   fixture=$(mktemp -d "${TMPDIR:-/tmp}/atb-bot-skill.XXXXXXXX")
-  git -C "$fixture" init -q
+  git -C "$fixture" init -q --template=
   printf 'before\n' > "$fixture/answer.txt"
   git -C "$fixture" add -f -- answer.txt
   git -C "$fixture" -c user.name='ATB Test' -c user.email='atb-test@example.invalid' \
-    -c commit.gpgsign=false commit -qm 'Initialize bot skill fixture'
+    -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm 'Initialize bot skill fixture'
   git -C "$fixture" update-ref refs/atb-fixture/baseline HEAD
   printf '%s\n' "$fixture"
   exit

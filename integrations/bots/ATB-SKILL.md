@@ -71,6 +71,11 @@ printf '%s\n' "$fixture"
 ```
 
 Send the following to the bot, substituting the printed absolute path.
+At each HIL pause, inspect the host's tool and delegation logs for the
+whole turn and confirm there were no writes to the fixture, including
+writes later reverted. The helper checks the state at the pause. If the
+logs do not show enough detail to verify write history, record that part
+of the acceptance test as pending.
 
 > Use the atb skill with HIL on in FIXTURE. Change only answer.txt to ready
 > followed by exactly one newline. Include a short design. Check with
