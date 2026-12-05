@@ -130,6 +130,62 @@ atb pr "$RUN" --publish
 
 Review the preview before adding `--publish`. Publication requires Git push access to the GitHub `origin` and an authenticated `gh` CLI. It creates one commit on the isolated branch, pushes that branch, and opens a draft PR. The default target is `main`. Use `--base` to choose another branch. Repeating the same publication returns the existing PR URL.
 
+### Coordinate multiple PRs for a feature
+
+Use one saved SDLC run and worktree per subtask. Start independent subtasks
+concurrently from the target branch. Start dependent work from a revision
+that includes the prerequisite merges. Each run can publish its own draft
+with `atb pr RUN --base main --publish` after testing and review. For example,
+from the committed target revision, run these in separate terminals:
+
+```sh
+atb sdlc "Implement the feature API" --worktree --check 'python3 -B -m unittest'
+atb sdlc "Document the feature configuration" --worktree --check 'python3 -B -m unittest'
+```
+
+Keep the feature plan in a JSON manifest. A task can start with no PR
+registered. After review, record its PR number and full reviewed head SHA
+(`gh pr view NUMBER --json headRefOid --jq .headRefOid`). For example:
+
+```json
+{
+  "base": "main",
+  "check": "python3 -B -m unittest",
+  "tasks": {
+    "api": {"pr": 42, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    "docs": {},
+    "ui": {"depends_on": ["api"]}
+  }
+}
+```
+
+```sh
+atb feature status feature.json
+atb feature integrate feature.json --merge squash
+```
+
+The manifest records the dependency plan. GitHub supplies current PR state,
+so the same command can resume after a partial integration. `status` reports
+which tasks can start, which are blocked, and which registered PRs are ready.
+Operate from a checkout with a GitHub `origin` and an authenticated `gh`.
+Register PRs from the same repository and target branch. Mark ATB drafts ready
+for review in GitHub and satisfy repository review and branch rules.
+
+`integrate --merge squash` authorizes merges for eligible PRs, pinned to
+their reviewed heads. Choose `merge` or `rebase` if your repository uses
+that method. With the merge option omitted, integrate observes externally
+completed merges and verifies the result. An eligible PR must be open and
+clean in GitHub, and its reviewed head must include its prerequisite merge
+commits. If a head changes, review it before updating the manifest. Rerun
+after resolving conflicts, checks, or branch rules. Use the PR page to
+follow any merge awaiting confirmation.
+
+After every planned PR is merged, ATB checks that the target contains all
+merge commits and runs the manifest's check in a temporary detached
+worktree at the target revision. A failed check or an incomplete feature
+returns exit code 1. If the target changes during the check, rerun on the
+new tip. Keep the manifest and command output with the feature handoff.
+
 ### Review an open pull request
 
 ```sh
