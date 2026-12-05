@@ -52,6 +52,20 @@ atb report "$RUN" > run-report.md
 
 Use the same `TOOLBELT_HOME` as the original run. The Markdown report shows the current phase, how to resume, the branch and worktree, handoffs, check results, time and token usage, and any documentation the run produced. It also works with runs created before the report command was added.
 
+### Watch a run in Agent Virtual Office
+
+Start [Agent Virtual Office](https://github.com/KbWen/agent-virtual-office#quick-start) locally. In a second terminal, use the run's `TOOLBELT_HOME` and ID:
+
+```sh
+atb watch "$RUN" --office http://localhost:5174
+```
+
+The office shows the current phase and recorded agent states. An interrupted attempt appears blocked until you resume the run. QA shows the independent test result, and a successful `atb pr --publish` adds a draft PR marker. The watcher sends the full saved status so previous phases remain visible after a milestone.
+
+Use `--once` to send the saved status of an existing run and exit. Use one watcher per office instance. If the office requires a write token, set `OFFICE_API_TOKEN` in the watcher's environment. The bridge sends run IDs, phase names, statuses, and fixed milestone labels. Prompts, diffs, and logs stay in Toolbelt.
+
+Run `watch` alongside `sdlc` or `resume` in a separate terminal. The watcher continues after the SDLC completes so it can see later PR publication. Stop it with Ctrl-C. If the office goes offline, the watcher retries while the SDLC continues separately.
+
 ### Find runs and publish a draft PR
 
 ```sh

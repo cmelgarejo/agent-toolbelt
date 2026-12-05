@@ -578,6 +578,8 @@ else:
         publications = [e for e in self.events() if e["type"] == "publication_commit"]
         self.assertEqual(len(publications), 1)
         self.assertEqual(publications[0]["commit"], revision)
+        published = [e for e in self.events() if e["type"] == "pr_published"]
+        self.assertEqual([e["url"] for e in published], ["https://github.com/owner/sandbox/pull/1"])
 
 
 @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
