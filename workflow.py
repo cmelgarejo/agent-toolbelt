@@ -97,7 +97,8 @@ def run(render):
     reviewer.add_argument("--criterion", action="append", default=[], help="Review criterion (repeatable)")
     watch = commands.add_parser("watch", help="Send run status to Agent Virtual Office")
     watch.add_argument("id")
-    watch.add_argument("--office", default="http://127.0.0.1:5174", help="Agent Virtual Office origin")
+    watch.add_argument("--office", default="http://localhost:5174",
+                       help="Agent Virtual Office origin (default: %(default)s)")
     watch.add_argument("--once", action="store_true", help="Send the saved status once and exit")
     listing = commands.add_parser("runs", help="List runs for a checkout")
     scope = listing.add_mutually_exclusive_group()

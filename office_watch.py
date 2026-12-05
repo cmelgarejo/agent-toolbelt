@@ -38,7 +38,7 @@ def office_origin(url):
     origin = urlsplit(url)
     if (origin.scheme not in ("http", "https") or not origin.hostname or origin.username is not None
             or origin.path not in ("", "/") or origin.query or origin.fragment):
-        raise ValueError("--office must be an HTTP or HTTPS origin, such as http://127.0.0.1:5174")
+        raise ValueError("--office must be an HTTP or HTTPS origin, such as http://localhost:5174")
     return f"{origin.scheme}://{origin.netloc}"
 
 

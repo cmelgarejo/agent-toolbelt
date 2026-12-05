@@ -57,7 +57,7 @@ Use the same `TOOLBELT_HOME` as the original run. The Markdown report shows the 
 Start [Agent Virtual Office](https://github.com/KbWen/agent-virtual-office#quick-start) locally. In a second terminal, use the run's `TOOLBELT_HOME` and ID:
 
 ```sh
-atb watch "$RUN" --office http://127.0.0.1:5174
+atb watch "$RUN" --office http://localhost:5174
 ```
 
 The office shows the current phase and recorded agent states. An interrupted attempt appears blocked until you resume the run. QA shows the independent test result, and a successful `atb pr --publish` adds a draft PR marker. The watcher sends the full saved status so previous phases remain visible after a milestone.
