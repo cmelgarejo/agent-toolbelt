@@ -125,7 +125,7 @@ def render_pr_body(run, changed_paths):
     worktree = run.get("worktree") or {}
     paths = {run.get("repo"), worktree.get("path"), worktree.get("source")}
     # Match whole absolute path components in prose and commands only.
-    patterns = [re.compile(r"(?<![\w./~-])" + re.escape(path) + r"""(?=$|[/\s"'`<>()[\]{}])""")
+    patterns = [re.compile(r"(?<![\w./~-])" + re.escape(path) + r"""(?=$|[/\s"'`<>()[\]{};&|])""")
                 for path in sorted((path for path in paths if path and path != "/"), key=len, reverse=True)]
 
     def public_text(value):

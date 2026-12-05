@@ -130,8 +130,10 @@ atb pr "$RUN" --publish
 
 The preview shows the same reviewer-facing description used for a new
 draft. It computes the proposed changes in a temporary index, preserving
-the run checkout's staging state. It includes the change type, context and impact, root cause when
-applicable, the solution and affected files, reproduction and test steps,
+the run checkout's staging state. Git runs configured clean filters during
+this staging step, as it does during publication. The description includes
+the change type, context and impact, root cause when applicable, the
+solution and affected files, reproduction and test steps,
 and rollout or rollback details. Toolbelt adds the recorded project check
 results and review evidence separately. When a recorded command contains a
 local checkout path, the PR body gives its outcome and refers to the local

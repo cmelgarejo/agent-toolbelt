@@ -722,6 +722,20 @@ class PRDescriptionTest(unittest.TestCase):
         self.assertNotIn("/tmp/app", body)
         self.assertNotIn("cd ./subdir", body)
 
+    def test_local_path_before_shell_operator_is_not_published(self):
+        from reporting import render_pr_body
+
+        for separator in (";", "&&", "||", "&", "|"):
+            with self.subTest(separator=separator):
+                command = f"cd /tmp/app{separator} python -m unittest"
+                run = {"repo": "/tmp/app", "request": "Update tests", "criteria": [], "history": [
+                    {"type": "checked", "check": "test", "passed": True, "exit_code": 0, "command": command}
+                ]}
+                body = render_pr_body(run, [])
+                self.assertNotIn("/tmp/app", body)
+                self.assertIn("**test**: pass, exit 0.", body)
+                self.assertIn("See the local run report for the original command.", body)
+
     def test_unclosed_handoff_fences_do_not_consume_generated_sections(self):
         from reporting import render_pr_body
 
