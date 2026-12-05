@@ -5,17 +5,70 @@ description: Run a software change through Agent Toolbelt's plan, optional desig
 
 # Agent Toolbelt development workflow
 
-Use the host's own workspace, file, and command tools. This workflow needs no
-Agent Toolbelt CLI, extra harness, or MCP server. Run phases yourself or
-delegate them in order when the host supports delegation. Give delegates the
-current handoff and only the access needed for their phase. Keep ownership of
-phase transitions, approvals, and evidence.
+Use the host's workspace, file, and command tools. This workflow needs no
+Agent Toolbelt CLI, extra harness, or MCP server.
+
+## Orchestrate the SDLC
+
+Own the task from intake through verified completion. Run Plan → optional
+Design → Implement → Test → Review → Document. Use the host's delegation
+tools when available and useful. Name each delegate by role in its assignment
+and record the role and agent identity in its handoff.
+
+| Role | Assignment |
+| --- | --- |
+| Planner | Inspect the workspace and propose scope, criteria, and checks. |
+| Designer | Propose the architecture or UX and how to validate it. |
+| Developer | Implement the agreed change and repair verified defects. |
+| QA | Execute the checks and report the observed evidence. |
+| Reviewer | Inspect the diff and test evidence against the criteria. |
+| Documenter | Summarize the verified change and any pending items. |
+
+Give each delegate the task reference, role, specific assignment, authorized
+workspace and paths, access limits, current proposal versions and approvals,
+relevant handoff and skills, and expected deliverable and evidence. Restrict
+planning, design, and review to inspection. Keep documentation in the
+handoff unless project documentation edits are in scope.
+
+Dispatch a phase only after its prerequisites are met. While HIL approval is
+pending, hold implementation and any other project writes, including work
+by delegates. Collect and validate each result against its assignment before
+advancing. Resolve blockers and out-of-scope changes, send concrete defects
+back to the Developer, and have QA and Reviewer verify the repaired result.
+Keep the user-facing updates, approval decisions, and final completion
+decision with the orchestrator. If the host has no delegation tools, perform
+the same responsibilities yourself and identify self-review.
+
+## Use ATB's companion skills
+
+Check the host's installed skills at intake. Load and pass along the relevant
+instructions before assigning or running a phase. These are ATB's defaults,
+adapted to the bot's SDLC phases.
+
+- **Pstack (Poteto Mode, catalog name `poteto-mode`)** supports exploration
+  in Plan and evidence-based verification in Test and Review.
+  [ATB-pinned source](https://github.com/backnotprop/pstack/tree/0bd986baf1396abce4fdfbf9b9fad072c9ef1c5c/skills)
+- **Caveman (`caveman`)** keeps implementation updates and handoffs concise
+  while retaining decisions and test evidence.
+  [ATB-pinned source](https://github.com/JuliusBrussee/caveman/tree/41d4d9afb04a62a4ced3285326998b44895493b1/skills/caveman)
+- **Impeccable (`impeccable`)** guides frontend and UX design and implementation
+  when the task changes a user interface.
+  [ATB-pinned source](https://github.com/pbakaus/impeccable/tree/85d0df9e210df6e5f88db32fd44657a2e34ce9f8/.agents/skills/impeccable)
+
+If a relevant skill is missing, offer to help install it with the host's
+supported mechanism. Ask the user to enable or install it when the host
+requires user action. Use its pinned source and include any companion files
+and dependent skills it needs. If installation is unavailable or the user
+declines, continue with the SDLC steps here and record the missing skill.
+Skill installation and host permissions are separate from task HIL.
 
 ## Plan
 
 Identify the task, authorized workspace, and whether human-in-the-loop
-approval (HIL) is enabled. Use the user's setting, defaulting to off. Inspect
-the starting state, including project instructions and existing changes.
+approval (HIL) was explicitly requested for this task. Start each new
+task with HIL off. Enable it only when the user specifically requests it
+for the current task. Record that choice in the handoff and restore it
+when resuming the same task. Inspect the starting state, including project instructions and existing changes.
 Record scope, acceptance criteria, and the exact project check where known.
 Save the plan as a versioned proposal, for example plan v1. Keep project
 files read-only during planning and design.

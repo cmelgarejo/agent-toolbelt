@@ -25,6 +25,20 @@ depend on the bot following the instructions unless the host enforces them.
   approval rules. The documented save flow is the basis for this adaptation.
   [Grok Bot skills documentation](https://docs.grok.com/grok-bot/skills-routines-and-automations)
 
+## Companion skills and delegation
+
+Use the host's skill catalog to enable Pstack (Poteto Mode), Caveman, and
+Impeccable as applicable. The skill links the sources pinned in
+[ATB's configuration](../../atb.toml). Import companion files and dependent
+skills when the upstream instructions require them. On a host that only
+saves skill text, ask the operator for help if those dependencies are needed.
+
+When the host offers delegation, the skill assigns named SDLC roles and
+the orchestrator checks the handoff before starting each dependent phase.
+Record each delegate's role, scope and evidence in the test transcript. On
+single-agent hosts, confirm the same phases run and review is identified as
+self-review.
+
 ## Acceptance test
 
 Run this from the Toolbelt checkout on the machine where the bot will edit
@@ -56,9 +70,9 @@ Send the following to the bot, substituting the printed absolute path.
 4. Run `"$helper" ready "$fixture"`. This verifies exact bytes and that
    `answer.txt` is the sole working tree change, with no staged, extra,
    or ignored files. Check the bot's own tool log for its separate test.
-5. Use a new fixture and thread with HIL off. Ask for the same design and
-   change. Confirm the bot completes the phases without approval turns and
-   `"$helper" ready "$fixture"` passes.
+5. In the same thread, start a new task with a fresh fixture. Ask for the
+   same design and change without mentioning HIL. Confirm the bot completes
+   the phases without approval turns and `"$helper" ready "$fixture"` passes.
 6. Use another fresh fixture and thread with HIL on. After approving the
    plan and receiving the design, change a material requirement, for example
    require `ready\n\n` and a check for those exact bytes. Confirm the bot
