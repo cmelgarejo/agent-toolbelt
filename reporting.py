@@ -1,5 +1,6 @@
 """Render a saved Toolbelt run as a Markdown report."""
 
+from html import escape as escape_html
 import re
 import shlex
 
@@ -124,7 +125,7 @@ def render_pr_body(run, changed_paths):
     implementation = handoffs.get("implement", {}).get("summary")
     worktree = run.get("worktree") or {}
     paths = {run.get("repo"), worktree.get("path"), worktree.get("source")}
-    # Match whole absolute path components in prose and commands only.
+    # Match whole absolute path components in prose, without altering changed files.
     patterns = [re.compile(r"(?<![\w./~-])" + re.escape(path) + r"""(?=$|[/\s"'`<>()[\]{};&|])""")
                 for path in sorted((path for path in paths if path and path != "/"), key=len, reverse=True)]
 
@@ -134,7 +135,7 @@ def render_pr_body(run, changed_paths):
         return value
 
     change_type = " ".join(public_text(pr.get("type", "Unspecified")).split())
-    lines = [f"**Change type:** {change_type}"]
+    lines = [f"**Change type:** {escape_html(change_type)}"]
     sections = [
         ("Context and impact", pr.get("context") or run["request"]),
         ("Root cause analysis", pr.get("root_cause") or "No root cause analysis was recorded."),
@@ -150,7 +151,7 @@ def render_pr_body(run, changed_paths):
         if text or (title == "Changes" and changed_paths):
             lines.extend(("", f"## {title}"))
             if text:
-                lines.extend(("", close_markdown_blocks(public_text(text))))
+                lines.extend(("", *(f"> {line}" if line else ">" for line in public_markdown_lines(public_text(text)))))
         if title == "Changes" and changed_paths:
             lines.extend(("", "### Changed files", ""))
             for path in changed_paths:
@@ -161,21 +162,12 @@ def render_pr_body(run, changed_paths):
     if run["criteria"]:
         lines.extend(("", "## Acceptance criteria", "", *(public_bullet(public_text(item)) for item in run["criteria"])))
     lines.extend(("", "## Verification evidence", ""))
-    for name, check in checks.items():
-        outcome = "pass" if check["passed"] else "failed"
-        command = check["command"]
-        result = f"- **{name}**: {outcome}, exit {check['exit_code']}."
-        # Rewriting paths in shell code can change what the command does.
-        if any(pattern.search(command) for pattern in patterns):
-            lines.append(f"{result} The recorded command uses a local checkout path. "
-                         "See the local run report for the original command.")
-        elif "\n" in command:
-            fence = "`" * max(3, fence_length(command))
-            lines.extend((result, "", f"  {fence}sh",
-                          *(f"  {line}" for line in command.split("\n")), f"  {fence}", ""))
-        else:
-            lines.append(f"{result} {code_span(command)}")
-    if not checks:
+    if checks:
+        for name, check in checks.items():
+            outcome = "pass" if check["passed"] else "failed"
+            lines.append(f"- **{name}**: {outcome}, exit {check['exit_code']}.")
+        lines.extend(("", "See the local run report for the exact commands."))
+    else:
         lines.append("No project check result was recorded.")
     review = handoffs.get("review", {}).get("details", {})
     if review.get("verdict"):
@@ -184,51 +176,20 @@ def render_pr_body(run, changed_paths):
     return "\n".join(lines)
 
 
-# These raw HTML blocks can continue across the blank line between PR sections.
-HTML_BLOCK_END = (
-    (re.compile(r" {0,3}<!--"), "-->"),
-    (re.compile(r" {0,3}<\?"), "?>"),
-    (re.compile(r" {0,3}<!\[CDATA\["), "]]>"),
-    (re.compile(r" {0,3}<![A-Z]"), ">"),
-)
-RAW_HTML_TAG = re.compile(r" {0,3}<(script|pre|style|textarea)(?=[ \t>/]|$)", re.IGNORECASE)
+RAW_HTML_START = re.compile(r"<(?:[!?]|/?[A-Za-z][A-Za-z0-9-]*(?=[ \t\r\n/>]|$))")
 
 
-def close_markdown_blocks(text):
-    """Keep unfinished fenced examples and HTML blocks inside their section."""
+def public_markdown_lines(text):
+    """Keep raw HTML visible as text inside the surrounding Markdown container."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    fence = ""
-    html_end = ""
-    for line in text.split("\n"):
-        if html_end:
-            if html_end in line.lower():
-                html_end = ""
-            continue
-        match = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
-        if fence:
-            if match and match[1].startswith(fence) and not match[2].strip(" \t"):
-                fence = ""
-        elif match and (match[1][0] != "`" or "`" not in match[2]):
-            fence = match[1]
-        else:
-            raw_tag = RAW_HTML_TAG.match(line)
-            if raw_tag:
-                html_end = f"</{raw_tag[1].lower()}>"
-                if html_end in line.lower():
-                    html_end = ""
-                continue
-            for opening, closing in HTML_BLOCK_END:
-                opener = opening.match(line)
-                if opener:
-                    if closing not in line[opener.end():]:
-                        html_end = closing
-                    break
-    ending = fence or html_end
-    return f"{text}\n{ending}" if ending else text
+    if RAW_HTML_START.search(text):
+        fence = "`" * max(3, fence_length(text))
+        text = f"{fence}text\n{text}\n{fence}"
+    return text.split("\n")
 
 
 def public_bullet(text, indent=""):
-    lines = close_markdown_blocks(text).split("\n")
+    lines = public_markdown_lines(text)
     return "\n".join([f"{indent}- {lines[0]}", *(f"{indent}  {line}" for line in lines[1:])])
 
 

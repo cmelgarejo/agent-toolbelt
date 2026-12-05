@@ -703,59 +703,42 @@ class PRDescriptionTest(unittest.TestCase):
         self.assertIn("- `  notes.txt  `", body.splitlines())
         self.assertIn("- `docs/tmp/app/test.py`", body.splitlines())
         self.assertIn("## Changes\n\n### Changed files", body)
-        self.assertIn("python /tmp/app-tools/check.py", body)
         self.assertIn("Update release notes", body)
 
 
-    def test_recorded_shell_command_is_never_published_with_paths_rewritten(self):
+    def test_published_evidence_keeps_commands_in_the_local_report(self):
         from reporting import render_pr_body
 
-        command = "cd /tmp/app/subdir && python /tmp/app/check.py"
-        run = {"repo": "/tmp/app", "request": "Update tests", "criteria": [], "history": [
-            {"type": "checked", "check": "test", "passed": True, "exit_code": 0, "command": command},
-            {"type": "handoff", "phase": "document", "details": {"pr": {"verification": command}}}
-        ]}
-        body = render_pr_body(run, [])
-        self.assertIn("**test**: pass, exit 0.", body)
-        self.assertIn("See the local run report for the original command.", body)
-        self.assertIn("[local checkout path omitted]/subdir", body)
-        self.assertNotIn("/tmp/app", body)
-        self.assertNotIn("cd ./subdir", body)
-
-    def test_local_path_before_shell_operator_is_not_published(self):
-        from reporting import render_pr_body
-
-        for separator in (";", "&&", "||", "&", "|"):
-            with self.subTest(separator=separator):
-                command = f"cd /tmp/app{separator} python -m unittest"
-                run = {"repo": "/tmp/app", "request": "Update tests", "criteria": [], "history": [
+        commands = (
+            "cd /tmp/app/subdir && python /tmp/app/check.py",
+            r"cd /tmp/my\ repo && pytest",
+            "cd /tmp/app; python -m unittest",
+            "python3 -m unittest",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                run = {"repo": "/tmp/my repo", "request": "Update tests", "criteria": [], "history": [
                     {"type": "checked", "check": "test", "passed": True, "exit_code": 0, "command": command}
                 ]}
                 body = render_pr_body(run, [])
-                self.assertNotIn("/tmp/app", body)
+                self.assertNotIn(command, body)
                 self.assertIn("**test**: pass, exit 0.", body)
-                self.assertIn("See the local run report for the original command.", body)
+                self.assertIn("See the local run report for the exact commands.", body)
 
-    def test_unclosed_handoff_fences_do_not_consume_generated_sections(self):
+    def test_nested_and_unfinished_fences_are_contained_by_their_sections(self):
         from reporting import render_pr_body
 
-        pr = {"context": "```sh\necho example", "root_cause": "~~~~text\nexample\n~~~"}
+        pr = {
+            "context": "- ```sh\n  echo ready\n  ```",
+            "root_cause": "```sh\necho example\n```\u00a0",
+        }
         run = {"request": "Update release notes", "criteria": [], "history": [
             {"type": "handoff", "phase": "document", "details": {"pr": pr}}
         ]}
         body = render_pr_body(run, ["notes.md"])
-        self.assertIn("echo example\n```\n\n## Root cause analysis", body)
-        self.assertIn("example\n~~~\n~~~~\n\n## Solution", body)
+        self.assertIn("> - ```sh\n>   echo ready\n>   ```\n\n## Root cause analysis", body)
+        self.assertIn("> echo example\n> ```\u00a0\n\n## Solution", body)
         self.assertIn("## Verification evidence", body)
-
-
-    def test_only_spaces_and_tabs_are_valid_after_a_fence_closer(self):
-        from reporting import close_markdown_blocks
-
-        text = "```sh\ncommand\n```\u00a0"
-        self.assertEqual(close_markdown_blocks(text), text + "\n```")
-        text = "```sh\ncommand\n``` \t"
-        self.assertEqual(close_markdown_blocks(text), text)
 
     def test_staged_and_committed_file_lists_include_submodule_updates(self):
         from publication import pr_body
@@ -794,9 +777,9 @@ class PRDescriptionTest(unittest.TestCase):
             {"type": "handoff", "phase": "document", "details": {"pr": pr}}
         ]}
         body = render_pr_body(run, ["notes.md"])
-        self.assertIn("<!-- unfinished note\n-->\n\n## Root cause analysis", body)
-        self.assertIn("<!-- example inside a fence\n```\n\n## Solution", body)
-        self.assertIn("<PRE>example\n</pre>\n\n## Changes", body)
+        self.assertIn("> <!-- unfinished note\n> ```\n\n## Root cause analysis", body)
+        self.assertIn("> <!-- example inside a fence\n> ```\n> ````\n\n## Solution", body)
+        self.assertIn("> <PRE>example\n> ```\n\n## Changes", body)
         self.assertIn("## Verification evidence", body)
 
 

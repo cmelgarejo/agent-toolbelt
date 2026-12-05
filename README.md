@@ -135,9 +135,10 @@ this staging step, as it does during publication. The description includes
 the change type, context and impact, root cause when applicable, the
 solution and affected files, reproduction and test steps,
 and rollout or rollback details. Toolbelt adds the recorded project check
-results and review evidence separately. When a recorded command contains a
-local checkout path, the PR body gives its outcome and refers to the local
-run report for the exact command. The changed-file list describes
+results and review evidence separately. The PR body gives recorded
+outcomes and exit codes. The local run report retains the exact commands.
+The test steps in the PR description are for reviewers to run on their
+own checkout. The changed-file list describes
 the verified run relative to its saved base. GitHub computes the PR diff
 from the selected target branch. Older runs can still publish using their
 saved handoffs, with missing details identified in the description.
