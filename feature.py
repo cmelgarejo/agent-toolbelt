@@ -111,11 +111,17 @@ def coordinate(repo, target, base, tasks, base_revision):
 
 
 def target_tip(repo, base):
-    result = git(repo, "ls-remote", "--exit-code", "origin", f"refs/heads/{base}")
-    revision, ref = result.split("\t", 1)
-    if ref != f"refs/heads/{base}" or not SHA.fullmatch(revision):
-        raise ValueError("Cannot identify a unique target branch revision")
-    return revision
+    ref = f"refs/heads/{base}"
+    result = git(repo, "ls-remote", "--exit-code", "origin", ref)
+    # Git matches the pattern against refname tails. Select the exact ref.
+    matches = []
+    for row in result.splitlines():
+        revision, _, advertised_ref = row.partition("\t")
+        if advertised_ref == ref:
+            matches.append(revision)
+    if len(matches) != 1 or not SHA.fullmatch(matches[0]):
+        raise ValueError(f"Cannot identify a unique revision for {ref}")
+    return matches[0]
 
 
 def check_integration(repo, base, check, revision):

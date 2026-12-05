@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from feature import check_integration, coordinate, load_feature, run_feature
+from feature import check_integration, coordinate, load_feature, run_feature, target_tip
 from run_worktree import git
 
 
@@ -139,8 +139,12 @@ class FeatureTest(unittest.TestCase):
             merge = git(repo, "rev-parse", "HEAD")
             git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                 "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Advance remote target")
-            git(repo, "push", "origin", "main")
+            git(repo, "push", "origin", "main", f"{merge}:refs/heads/archive/refs/heads/main")
             revision = git(repo, "rev-parse", "HEAD")
+            advertised = git(repo, "ls-remote", "origin", "refs/heads/main")
+            self.assertEqual(len(advertised.splitlines()), 2)
+            self.assertEqual(target_tip(repo, "main"), revision)
+            check = f'test "$(git rev-parse HEAD)" = {revision} && test "$(cat answer)" = ready'
             answer.write_text("local commit\n")
             git(repo, "add", "answer")
             git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -150,8 +154,7 @@ class FeatureTest(unittest.TestCase):
             answer.write_text("local\n")
             worktrees = git(repo, "worktree", "list", "--porcelain")
             with contextlib.redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(check_integration(repo, "main", "test \"$(cat answer)\" = ready",
-                                                   revision), 0)
+                self.assertEqual(check_integration(repo, "main", check, revision), 0)
             self.assertIn(f"Feature verified at {revision}", output.getvalue())
             self.assertEqual(answer.read_text(), "local\n")
             self.assertEqual(git(repo, "rev-parse", "HEAD"), local_head)
@@ -163,7 +166,7 @@ class FeatureTest(unittest.TestCase):
                 git(shallow, "cat-file", "-e", merge)
             manifest = Path(directory) / "feature.json"
             manifest.write_text(json.dumps({
-                "base": "main", "check": 'test "$(cat answer)" = ready',
+                "base": "main", "check": check,
                 "tasks": {"api": {"pr": 1, "head": "1" * 40}},
             }))
             view = {"state": "MERGED", "mergeCommit": {"oid": merge}}
