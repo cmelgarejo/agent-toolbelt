@@ -66,6 +66,16 @@ Use `--once` to send the saved status of an existing run and exit. Use one watch
 
 Run `watch` alongside `sdlc` or `resume` in a separate terminal. The watcher continues after the SDLC completes so it can see later PR publication. Stop it with Ctrl-C. If the office goes offline, the watcher retries while the SDLC continues separately.
 
+### Watch a run in Pixtuoid
+
+Use the [Pixtuoid adapter](integrations/pixtuoid/README.md) to give each Toolbelt run its own sprite alongside native coding-agent sessions. After building and starting the adapter, point a watcher at the same local directory:
+
+```sh
+atb watch "$RUN" --pixtuoid "$PIXTUOID_TEST/runs"
+```
+
+Use `--once` to display a saved run. The sprite shows the current phase, blockage and recovery, and the recorded independent test result.
+
 ### Find runs and publish a draft PR
 
 ```sh
