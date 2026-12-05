@@ -60,6 +60,26 @@ class FeatureTest(unittest.TestCase):
             coordinate(Path("."), "owner/repo", "main", tasks)
             self.assertIn("ui: PR #3 ready to merge in GitHub", output.getvalue())
 
+    def test_waits_for_consistent_dependency_merge_evidence(self):
+        from feature import run_feature
+
+        sha = "1" * 40
+        tasks = {"api": {"pr": 1, "head": sha},
+                 "ui": {"pr": 2, "head": sha, "depends_on": ["api"]}}
+        dependent = {"state": "MERGED", "mergeCommit": {"oid": "2" * 40}}
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "feature.json"
+            manifest.write_text(json.dumps({"base": "main", "check": "true", "tasks": tasks}))
+            for api in ({"state": "OPEN", "mergeStateStatus": "CLEAN"},
+                        {"state": "MERGED", "mergeCommit": {"oid": None}}):
+                with self.subTest(api=api), patch("feature.git", return_value="https://github.com/owner/repo"), \
+                        patch("feature.view_pr", side_effect=[api, dependent]), \
+                        patch("feature.check_integration") as check, \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(run_feature(["integrate", str(manifest)]), 1)
+                    check.assert_not_called()
+                    self.assertIn("ui: waiting for api", output.getvalue())
+
     def test_fetch_uses_the_advertised_sha_and_reports_target_movement(self):
         revision = "a" * 40
         with patch("feature.target_tip", side_effect=[revision, "b" * 40]), \

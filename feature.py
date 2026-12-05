@@ -64,9 +64,12 @@ def includes(repo, target, ancestor, revision):
 
 
 def record_merge(view, name, task, merged):
-    commit = (view.get("mergeCommit") or {}).get("oid", "")
-    if view["state"] != "MERGED" or not SHA.fullmatch(commit):
-        raise ValueError(f"PR #{task['pr']} merge is not confirmed yet")
+    commit = (view.get("mergeCommit") or {}).get("oid")
+    if not commit:
+        print(f"{name}: waiting for the merge commit for PR #{task['pr']}", flush=True)
+        return
+    if not SHA.fullmatch(commit):
+        raise ValueError(f"PR #{task['pr']} returned an invalid merge commit")
     merged[name] = commit
     print(f"{name}: merged PR #{task['pr']} at {commit}", flush=True)
 
@@ -79,8 +82,6 @@ def coordinate(repo, target, base, tasks):
         deps = task.get("depends_on", [])
         waiting = [dep for dep in deps if dep not in merged]
         if waiting:
-            if view and view["state"] == "MERGED":
-                raise ValueError(f"{name}: merged while prerequisites remain unmerged: {', '.join(waiting)}")
             print(f"{name}: waiting for {', '.join(waiting)}", flush=True)
             continue
         if view is None:
