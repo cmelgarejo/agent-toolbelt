@@ -722,6 +722,39 @@ class PRDescriptionTest(unittest.TestCase):
         self.assertIn("## Verification evidence", body)
 
 
+    def test_only_spaces_and_tabs_are_valid_after_a_fence_closer(self):
+        from reporting import close_markdown_blocks
+
+        text = "```sh\ncommand\n```\u00a0"
+        self.assertEqual(close_markdown_blocks(text), text + "\n```")
+        text = "```sh\ncommand\n``` \t"
+        self.assertEqual(close_markdown_blocks(text), text)
+
+    def test_staged_and_committed_file_lists_include_submodule_updates(self):
+        from publication import pr_body
+        from run_worktree import git
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            git(repo, "init", "-q")
+
+            def commit(message):
+                git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                    "commit", "--allow-empty", "-qm", message)
+                return git(repo, "rev-parse", "HEAD")
+
+            previous = commit("Previous submodule revision")
+            current = commit("Current submodule revision")
+            git(repo, "update-index", "--add", "--cacheinfo", f"160000,{previous},vendor")
+            base = commit("Add submodule")
+            git(repo, "config", "diff.ignoreSubmodules", "all")
+            git(repo, "update-index", "--cacheinfo", f"160000,{current},vendor")
+            run = {"history": [], "request": "Update vendor", "criteria": []}
+            self.assertIn("- `vendor`", pr_body(run, repo, ("--cached", base)).splitlines())
+            head = commit("Update submodule")
+            self.assertIn("- `vendor`", pr_body(run, repo, (base, head)).splitlines())
+
     def test_unterminated_html_comment_does_not_hide_generated_sections(self):
         from reporting import render_pr_body
 

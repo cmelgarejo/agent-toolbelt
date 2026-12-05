@@ -191,16 +191,17 @@ RAW_HTML_TAG = re.compile(r" {0,3}<(script|pre|style|textarea)(?=[ \t>/]|$)", re
 
 def close_markdown_blocks(text):
     """Keep unfinished fenced examples and HTML blocks inside their section."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     fence = ""
     html_end = ""
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if html_end:
             if html_end in line.lower():
                 html_end = ""
             continue
         match = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
         if fence:
-            if match and match[1].startswith(fence) and not match[2].strip():
+            if match and match[1].startswith(fence) and not match[2].strip(" \t"):
                 fence = ""
         elif match and (match[1][0] != "`" or "`" not in match[2]):
             fence = match[1]
@@ -222,9 +223,7 @@ def close_markdown_blocks(text):
 
 
 def public_bullet(text, indent=""):
-    lines = close_markdown_blocks(text).splitlines()
-    if not lines:
-        return indent + "-"
+    lines = close_markdown_blocks(text).split("\n")
     return "\n".join([f"{indent}- {lines[0]}", *(f"{indent}  {line}" for line in lines[1:])])
 
 

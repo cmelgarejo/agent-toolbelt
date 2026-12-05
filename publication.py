@@ -110,7 +110,8 @@ def preview_revision(repo, base, committed, home):
 
 
 def pr_body(run, repo, revisions, env=None):
-    paths = git(repo, "diff", "--name-only", "--no-renames", "-z", *revisions, "--", raw=True, env=env)
+    paths = git(repo, "diff", "--ignore-submodules=none", "--name-only", "--no-renames", "-z",
+                *revisions, "--", raw=True, env=env)
     return render_pr_body(run, sorted(set(os.fsdecode(paths).split("\0")) - {""}))
 
 
@@ -131,8 +132,8 @@ def run_pr(run, args, home, snapshot, record_commit, record_pr):
         repo, branch, base_revision, committed = verified_checkout(run, snapshot)
         with preview_revision(repo, base_revision, committed, home) as (revisions, env):
             body = pr_body(run, repo, revisions, env)
-            diff = git(repo, "diff", "--no-ext-diff", "--no-textconv", *revisions, "--",
-                       raw=True, env=env).decode("utf-8", errors="replace").strip("\n")
+            diff = git(repo, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                       *revisions, "--", raw=True, env=env).decode("utf-8", errors="replace").strip("\n")
         print(f"# Draft PR preview\n\nBase branch: `{args.base}`\nHead branch: `{branch}`\n")
         print(body)
         if diff:
@@ -162,7 +163,8 @@ def run_pr(run, args, home, snapshot, record_commit, record_pr):
         title = run["request"].strip().splitlines()[0][:72]
         if not committed:
             git(repo, "add", "-A", "--", ".")
-            if not git(repo, "diff", "--cached", "--name-only", base_revision, "--"):
+            if not git(repo, "diff", "--cached", "--ignore-submodules=none", "--name-only",
+                       base_revision, "--"):
                 raise ValueError("The verified run has no changes to publish")
             verified_checkout(run, snapshot)
             git(repo, "commit", "-m", title, "-m", f"Toolbelt-Run: {run['id']}")
