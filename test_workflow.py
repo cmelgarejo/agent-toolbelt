@@ -717,6 +717,24 @@ class PRDescriptionTest(unittest.TestCase):
         self.assertIn("## Verification evidence", body)
 
 
+    def test_unterminated_html_comment_does_not_hide_generated_sections(self):
+        from reporting import render_pr_body
+
+        pr = {
+            "context": "Context\n\n<!-- unfinished note",
+            "root_cause": "```html\n<!-- example inside a fence\n```",
+            "solution": "<PRE>example",
+        }
+        run = {"request": "Update release notes", "criteria": [], "history": [
+            {"type": "handoff", "phase": "document", "details": {"pr": pr}}
+        ]}
+        body = render_pr_body(run, ["notes.md"])
+        self.assertIn("<!-- unfinished note\n-->\n\n## Root cause analysis", body)
+        self.assertIn("<!-- example inside a fence\n```\n\n## Solution", body)
+        self.assertIn("<PRE>example\n</pre>\n\n## Changes", body)
+        self.assertIn("## Verification evidence", body)
+
+
 @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
 class OnlineSkillTest(unittest.TestCase):
     def test_defaults_overrides_and_disabling(self):

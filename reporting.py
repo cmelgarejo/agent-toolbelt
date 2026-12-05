@@ -149,7 +149,7 @@ def render_pr_body(run, changed_paths):
         if text or (title == "Changes" and changed_paths):
             lines.extend(("", f"## {title}"))
             if text:
-                lines.extend(("", close_markdown_fence(public_text(text))))
+                lines.extend(("", close_markdown_blocks(public_text(text))))
         if title == "Changes" and changed_paths:
             lines.extend(("", "### Changed files", ""))
             for path in changed_paths:
@@ -179,24 +179,50 @@ def render_pr_body(run, changed_paths):
     return "\n".join(lines)
 
 
-def close_markdown_fence(text):
-    """Keep an unfinished fenced example inside its own PR section."""
+# These raw HTML blocks can continue across the blank line between PR sections.
+HTML_BLOCK_END = (
+    (re.compile(r" {0,3}<!--"), "-->"),
+    (re.compile(r" {0,3}<\?"), "?>"),
+    (re.compile(r" {0,3}<!\[CDATA\["), "]]>"),
+    (re.compile(r" {0,3}<![A-Z]"), ">"),
+)
+RAW_HTML_TAG = re.compile(r" {0,3}<(script|pre|style|textarea)(?=[ \t>/]|$)", re.IGNORECASE)
+
+
+def close_markdown_blocks(text):
+    """Keep unfinished fenced examples and HTML blocks inside their section."""
     fence = ""
+    html_end = ""
     for line in text.splitlines():
-        match = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
-        if not match:
+        if html_end:
+            if html_end in line.lower():
+                html_end = ""
             continue
-        marker, suffix = match.groups()
+        match = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
         if fence:
-            if marker.startswith(fence) and not suffix.strip():
+            if match and match[1].startswith(fence) and not match[2].strip():
                 fence = ""
-        elif marker[0] != "`" or "`" not in suffix:
-            fence = marker
-    return f"{text}\n{fence}" if fence else text
+        elif match and (match[1][0] != "`" or "`" not in match[2]):
+            fence = match[1]
+        else:
+            raw_tag = RAW_HTML_TAG.match(line)
+            if raw_tag:
+                html_end = f"</{raw_tag[1].lower()}>"
+                if html_end in line.lower():
+                    html_end = ""
+                continue
+            for opening, closing in HTML_BLOCK_END:
+                opener = opening.match(line)
+                if opener:
+                    if closing not in line[opener.end():]:
+                        html_end = closing
+                    break
+    ending = fence or html_end
+    return f"{text}\n{ending}" if ending else text
 
 
 def public_bullet(text, indent=""):
-    lines = close_markdown_fence(text).splitlines()
+    lines = close_markdown_blocks(text).splitlines()
     if not lines:
         return indent + "-"
     return "\n".join([f"{indent}- {lines[0]}", *(f"{indent}  {line}" for line in lines[1:])])
