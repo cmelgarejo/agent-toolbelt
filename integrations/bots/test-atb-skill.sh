@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset CDPATH
 
 # Run against the fixture even when called from a Git hook or alternate index.
 local_git_vars=$(git rev-parse --local-env-vars)
@@ -15,8 +16,15 @@ fixture_git() {
 }
 
 if [[ $# -eq 1 && $1 == init ]]; then
-  fixture=$(mktemp -d "${TMPDIR:-/tmp}/atb-bot-skill.XXXXXXXX")
-  fixture=$(cd -- "$fixture" && pwd -P)
+  checkout=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+  parent=$(cd -- "${TMPDIR:-/tmp}" && pwd -P)
+  case $parent/ in
+    "$checkout/"*)
+      printf 'TMPDIR must resolve outside the Toolbelt checkout: %s\n' "$parent" >&2
+      exit 1
+      ;;
+  esac
+  fixture=$(mktemp -d "${parent%/}/atb-bot-skill.XXXXXXXX")
   fixture_git -C "$fixture" init -q --template=
   printf 'before\n' > "$fixture/answer.txt"
   chmod 0644 "$fixture/answer.txt"

@@ -61,7 +61,8 @@ remains pending on a live bot.
 
 Run this from the Toolbelt checkout on the machine where the bot will edit
 files. The helper needs Bash, Git, and `cmp`. It creates a fresh Git fixture
-outside the checkout. Run the observer commands yourself in Bash between
+outside the checkout. If you set `TMPDIR`, point it outside the checkout.
+Run the observer commands yourself in Bash between
 bot turns. Keep the initialization commit SHA in your observer shell, and
 reuse the setup block for each fresh fixture.
 
