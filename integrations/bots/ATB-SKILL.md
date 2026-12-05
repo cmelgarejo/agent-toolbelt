@@ -97,10 +97,9 @@ Send the following to the bot, substituting the printed absolute path.
    issues a new plan version and that an approval referring to the old
    version leaves it waiting. Check `"$helper" before "$fixture"` at each
    pause. Approve the new plan, then the revised design in another turn.
-   Check the bot's new command and independently verify the revised outcome
-   with `printf 'ready\n\n' | cmp -s - "$fixture/answer.txt"` and
-   `git -C "$fixture" status --short --untracked-files=all --ignored`
-   (expected status is ` M answer.txt`).
+   Check the bot's new command and run
+   `"$helper" ready-two-newlines "$fixture"` to verify the revised bytes
+   and that `answer.txt` is the sole working tree change.
 
 ## Verification record
 

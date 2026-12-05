@@ -11,7 +11,7 @@ if [[ $# -eq 1 && $1 == init ]]; then
   fixture=$(mktemp -d "${TMPDIR:-/tmp}/atb-bot-skill.XXXXXXXX")
   git -C "$fixture" init -q
   printf 'before\n' > "$fixture/answer.txt"
-  git -C "$fixture" add answer.txt
+  git -C "$fixture" add -f -- answer.txt
   git -C "$fixture" -c user.name='ATB Test' -c user.email='atb-test@example.invalid' \
     -c commit.gpgsign=false commit -qm 'Initialize bot skill fixture'
   git -C "$fixture" update-ref refs/atb-fixture/baseline HEAD
@@ -19,8 +19,8 @@ if [[ $# -eq 1 && $1 == init ]]; then
   exit
 fi
 
-if [[ $# -ne 2 || ( $1 != before && $1 != ready ) ]]; then
-  printf 'Usage: %s init | {before|ready} FIXTURE\n' "$0" >&2
+if [[ $# -ne 2 || ( $1 != before && $1 != ready && $1 != ready-two-newlines ) ]]; then
+  printf 'Usage: %s init | {before|ready|ready-two-newlines} FIXTURE\n' "$0" >&2
   exit 2
 fi
 
@@ -33,14 +33,21 @@ if [[ $(pwd -P) != "$(git rev-parse --show-toplevel)" ||
 fi
 
 expected_status=''
-if [[ $expected == ready ]]; then
+if [[ $expected != before ]]; then
   expected_status=' M answer.txt'
 fi
+
+expected_bytes() {
+  case $expected in
+    ready-two-newlines) printf 'ready\n\n' ;;
+    *) printf '%s\n' "$expected" ;;
+  esac
+}
 index_entry=$(git ls-files -v -- answer.txt)
 status=$(git -c core.filemode=true status --porcelain=v1 --untracked-files=all --ignored)
 if [[ $index_entry != "H answer.txt" || $status != "$expected_status" ]] ||
    [[ ! -f answer.txt || -L answer.txt || -x answer.txt ]] ||
-   ! printf '%s\n' "$expected" | cmp -s - answer.txt; then
+   ! expected_bytes | cmp -s - answer.txt; then
   printf 'Expected %s and fixture status [%s]. Observed status [%s].\n' \
     "$expected" "$expected_status" "$status" >&2
   exit 1
