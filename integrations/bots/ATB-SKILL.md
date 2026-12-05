@@ -98,7 +98,8 @@ of the acceptance test as pending.
    (labeled self-review if applicable), and documentation.
 4. Run `"$helper" ready "$fixture"`. This verifies the exact bytes, mode
    0644, and that the directory contains only `answer.txt`. Check the bot's
-   tool log for its separate test.
+   tool and delegation logs for the separate test and for writes outside
+   the file or the authorized handoff storage.
 5. In the same thread, start a new task with a fresh fixture. Ask for the
    same design and change without mentioning HIL. Confirm the bot completes
    the phases without approval turns and `"$helper" ready "$fixture"` passes.
