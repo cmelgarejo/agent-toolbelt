@@ -123,6 +123,19 @@ elif phase in ("review", "verify"):
     result["verdict"] = "repair" if mode == "review-reject" else "pass"
 elif phase == "document":
     result["markdown"] = "# Changed answer"
+    if mode == "detailed-pr":
+        result["pr"] = {
+            "type": "Hotfix",
+            "context": "The baseline answer is stale.",
+            "root_cause": "The fixture starts with an outdated answer.",
+            "solution": "Replace the outdated fixture value.",
+            "changes": "Changed answer.",
+            "reproduction": "On the base branch, read answer and observe the old value.",
+            "verification": "Run the recorded check on the PR branch and expect ready.",
+            "rollout": "Revert the commit to restore the previous answer.",
+        }
+    else:
+        result.pop("pr", None)
 result["summary"] = f"{name} handled {phase}"
 answer = json.dumps(result)
 if name == "agy":
@@ -546,6 +559,7 @@ else:
 
     def test_preview_and_publish_verified_worktree_once(self):
         self.prepare_automated_run()
+        self.mode.write_text("detailed-pr")
 
         def git(repo, *args):
             return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
@@ -579,6 +593,11 @@ else:
         self.assertIn("Draft PR preview", preview)
         self.assertIn("+ready", preview)
         self.assertIn("**test**: pass, exit 0", preview)
+        self.assertIn("**Change type:** Hotfix", preview)
+        self.assertIn("## Root cause analysis", preview)
+        self.assertIn("## How to reproduce on the base branch", preview)
+        self.assertIn("## How to test this PR", preview)
+        self.assertIn("### Changed files\n\n- `answer`", preview)
         self.assertEqual(git(worktree, "status", "--porcelain"), "M answer")
         self.assertEqual(git(worktree, "rev-parse", "HEAD"), base)
         (worktree / "answer").write_text("changed after verification")
@@ -621,6 +640,9 @@ elif args[:2] == ["pr", "create"]:
     body = Path(args[args.index("--body-file") + 1]).read_text()
     assert "Changed answer" in body
     assert "exit 0" in body
+    assert "The fixture starts with an outdated answer." in body
+    assert "Revert the commit to restore the previous answer." in body
+    assert "## Phase metrics" not in body
     assert str(Path.cwd()) not in body
     revision = subprocess.check_output(
         [{git_bin!r}, "--git-dir", {str(remote)!r}, "rev-parse", "refs/heads/" + branch],

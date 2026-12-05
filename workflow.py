@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 
 from diagnostics import compact_diagnostic, run_doctor
-from reporting import render_report
+from reporting import PR_FIELDS, render_report
 from terminal_ui import run_tui
 from publication import run_pr
 from pr_review import run_pr_review
@@ -275,13 +275,15 @@ def project_harnesses(repo, args, recipe):
 def handoff_details(result, phase):
     fields = HANDOFF_FIELDS[phase]
     if "schema_version" not in result:
-        if (fields.keys() - {"verdict"}) & result.keys():
+        if ((fields.keys() | {"pr"}) - {"verdict"}) & result.keys():
             raise ValueError("Structured handoffs require schema_version 1")
         return {}
     version = result["schema_version"]
     if type(version) is not int or version != 1:
         raise ValueError("Unsupported schema_version; expected 1")
     unknown = result.keys() - fields.keys() - {"schema_version", "attempt", "summary", "transcript"}
+    if phase == "document":
+        unknown -= {"pr"}
     if unknown:
         raise ValueError("Unexpected handoff fields: " + ", ".join(sorted(unknown)))
     details = {}
@@ -298,6 +300,14 @@ def handoff_details(result, phase):
         if not valid:
             raise ValueError(f"Invalid {phase} handoff field: {name}")
         details[name] = value
+    if phase == "document" and "pr" in result:
+        pr = result["pr"]
+        if not isinstance(pr, dict) or not pr.keys() <= PR_FIELDS.keys():
+            raise ValueError("Invalid document handoff field: pr")
+        for name, value in pr.items():
+            if not isinstance(value, str) or not value.strip() or len(value) > PR_FIELDS[name][1]:
+                raise ValueError(f"Invalid document handoff field: pr.{name}")
+        details["pr"] = pr
     return {"schema_version": version, **details}
 
 
@@ -797,8 +807,22 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
                 print("Previous check:", json.dumps(last_handoff))
         print("Return one JSON object without Markdown. Replace examples with evidence. "
               "Use empty arrays where there are no entries.")
-        print("Return a JSON file:", json.dumps(dict(schema_version=1, attempt=token,
-              summary="concise findings", **HANDOFF_FIELDS[phase])))
+        example = dict(schema_version=1, attempt=token, summary="concise findings", **HANDOFF_FIELDS[phase])
+        if phase in ("plan", "implement"):
+            print("In the summary, capture relevant evidence about the starting behavior, "
+                  "impact, and cause if investigated. Record any reproduction and its observed "
+                  "result. Keep proposed checks distinct from completed ones.")
+        if phase == "document":
+            print("Prepare reviewer-facing PR prose in the request's language. Fill the PR sections "
+                  "using the diff, acceptance criteria, and recorded checks. Distinguish observed "
+                  "results from suggested test steps. For incidents, hotfixes and bug fixes, describe "
+                  "impact, evidence for the root cause, and safe steps to reproduce on the base revision. "
+                  "Flag unknown causes and unverified reproduction explicitly. For features and other "
+                  "non-defect changes, explain the motivation and prior behavior, and use RCA only "
+                  "where applicable. Include setup, expected results, deployment or rollback where "
+                  "relevant. Omit private paths, credentials and raw logs from the PR sections.")
+            example["pr"] = {name: description for name, (description, _) in PR_FIELDS.items()}
+        print("Return a JSON file:", json.dumps(example))
         return 0
     if raw is None:
         raw = args.result.read_text(encoding="utf-8")

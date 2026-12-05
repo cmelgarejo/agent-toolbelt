@@ -128,6 +128,13 @@ atb pr "$RUN" --publish
 
 `atb pr` previews the proposed GitHub draft and working diff without committing or contacting GitHub. Use it with a completed `atb sdlc --worktree` run started at the repository root. Publication requires a passing independent test followed by a passing review, and the checkout must match the verified tree. If you edited the result, restore the verified tree or run the SDLC again before publishing.
 
+The preview shows the same reviewer-facing description used for a new
+draft. It includes the change type, context and impact, root cause when
+applicable, the solution and affected files, reproduction and test steps,
+and rollout or rollback details. Toolbelt adds the recorded project check
+results and review evidence separately. Older runs can still publish using
+their saved handoffs, with missing details identified in the description.
+
 Review the preview before adding `--publish`. Publication requires Git push access to the GitHub `origin` and an authenticated `gh` CLI. It creates one commit on the isolated branch, pushes that branch, and opens a draft PR. The default target is `main`. Use `--base` to choose another branch. Repeating the same publication returns the existing PR URL.
 
 ### Review an open pull request

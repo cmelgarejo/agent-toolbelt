@@ -1,5 +1,6 @@
 """Render a saved Toolbelt run as a Markdown report."""
 
+import re
 import shlex
 
 
@@ -88,3 +89,92 @@ def render_report(run, public=False):
     if document:
         lines += ["", "## Documentation", "", document]
     return "\n".join(lines)
+
+
+# The document handoff can provide reviewer-facing Markdown for each section.
+PR_FIELDS = {
+    "type": ("Feature, bug fix, incident, hotfix, or another suitable type", 100),
+    "context": ("Problem or opportunity, affected behavior and impact, and relevant issue links", 4000),
+    "root_cause": ("Confirmed cause, supporting evidence and unknowns, or why RCA does not apply", 4000),
+    "solution": ("What the solution changes and why it addresses the problem", 4000),
+    "changes": ("Concrete behavior, API, data, or configuration changes", 4000),
+    "reproduction": ("Preconditions, steps on the base revision, and observed versus expected behavior", 4000),
+    "verification": ("Setup, steps on the PR branch, and expected results for a reviewer", 4000),
+    "rollout": ("Risks, compatibility, deployment, monitoring and rollback steps where relevant", 4000),
+}
+
+
+def render_pr_body(run, changed_paths):
+    """Summarize the current verified change without publishing the run transcript."""
+    handoffs = {}
+    checks = {}
+    for event in run["history"]:
+        if event["type"] == "handoff":
+            phase = event["phase"]
+            if phase == "implement":
+                checks.clear()
+                handoffs.pop("review", None)
+                handoffs.pop("document", None)
+            handoffs[phase] = event
+        elif event["type"] == "checked":
+            checks[event["check"]] = event
+
+    document = handoffs.get("document", {}).get("details", {})
+    pr = document.get("pr", {})
+    implementation = handoffs.get("implement", {}).get("summary")
+    lines = [f"**Change type:** {pr.get('type', 'Unspecified')}"]
+    sections = [
+        ("Context and impact", pr.get("context") or run["request"]),
+        ("Root cause analysis", pr.get("root_cause") or "No root cause analysis was recorded."),
+        ("Solution", pr.get("solution") or implementation or "See the changed files."),
+        ("Changes", pr.get("changes") or document.get("markdown")),
+        ("How to reproduce on the base branch", pr.get("reproduction") or "No reproduction steps were recorded."),
+        ("How to test this PR", pr.get("verification") or
+         "Check out the PR branch and run the commands listed under Verification evidence."),
+        ("Risks, rollout, and rollback", pr.get("rollout") or "No rollout or rollback details were recorded."),
+    ]
+    for title, text in sections:
+        if text:
+            lines.extend(("", f"## {title}", "", text))
+        if title == "Changes" and changed_paths:
+            lines.extend(("", "### Changed files", "", *(f"- {code_span(path)}" for path in changed_paths)))
+
+    if run["criteria"]:
+        lines.extend(("", "## Acceptance criteria", "", *(f"- {item}" for item in run["criteria"])))
+    lines.extend(("", "## Verification evidence", ""))
+    for name, check in checks.items():
+        outcome = "pass" if check["passed"] else "failed"
+        command = check["command"]
+        result = f"- **{name}**: {outcome}, exit {check['exit_code']}."
+        if "\n" in command:
+            fence = "`" * max(3, fence_length(command))
+            lines.extend((result, "", f"  {fence}sh",
+                          *(f"  {line}" for line in command.splitlines()), f"  {fence}", ""))
+        else:
+            lines.append(f"{result} {code_span(command)}")
+    if not checks:
+        lines.append("No project check result was recorded.")
+    review = handoffs.get("review", {}).get("details", {})
+    if review.get("verdict"):
+        lines.append(f"- **Review**: {review['verdict']}.")
+        lines.extend(f"  - {finding}" for finding in review.get("findings", []))
+
+    body = "\n".join(lines)
+    # Handoffs and commands can mention these absolute paths even though the
+    # checkout metadata is private. Rewrite more specific paths first.
+    worktree = run.get("worktree") or {}
+    paths = {run.get("repo"), worktree.get("path"), worktree.get("source")}
+    for path in sorted((path for path in paths if path and path != "/"), key=len, reverse=True):
+        body = body.replace(path, ".")
+    return body
+
+
+def fence_length(value):
+    return 1 + max((len(part) for part in re.findall(r"`+", value)), default=0)
+
+
+def code_span(value):
+    fence = "`" * fence_length(value)
+    if value.startswith("`") or value.endswith("`"):
+        value = f" {value} "
+    return f"{fence}{value}{fence}"

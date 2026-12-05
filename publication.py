@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 
-from reporting import render_report
+from reporting import render_pr_body
 from run_worktree import git
 
 
@@ -96,6 +96,13 @@ def draft_diff(repo, base):
     return diff
 
 
+def pr_body(run, repo, base):
+    tracked = git(repo, "diff", "--name-only", "--no-renames", "-z", base, "--").split("\0")
+    untracked = git(repo, "ls-files", "-z", "--others", "--exclude-standard").split("\0")
+    paths = sorted(set(tracked + untracked) - {""})
+    return render_pr_body(run, paths)
+
+
 def existing_pr(repo, target, branch, base, commit):
     rows = json.loads(gh(repo, "pr", "list", "--repo", target, "--head", branch,
                          "--base", base, "--state", "all", "--json",
@@ -112,7 +119,7 @@ def run_pr(run, args, home, snapshot, record_commit, record_pr):
     if not args.publish:
         repo, branch, base_revision, _ = verified_checkout(run, snapshot)
         print(f"# Draft PR preview\n\nBase branch: `{args.base}`\nHead branch: `{branch}`\n")
-        print(render_report(run))
+        print(pr_body(run, repo, base_revision))
         diff = draft_diff(repo, base_revision).strip("\n")
         if diff:
             fence = "`" * max(3, 1 + max((len(part) for part in re.findall(r"`+", diff)), default=0))
@@ -151,7 +158,7 @@ def run_pr(run, args, home, snapshot, record_commit, record_pr):
         git(repo, "push", "--", "origin", f"{commit}:refs/heads/{branch}")
         with TemporaryDirectory(prefix="atb-pr-") as directory:
             body = Path(directory) / "body.md"
-            body.write_text(render_report(run, public=True) + "\n", encoding="utf-8")
+            body.write_text(pr_body(run, repo, base_revision) + "\n", encoding="utf-8")
             try:
                 url = gh(repo, "pr", "create", "--draft", "--repo", target, "--base", args.base,
                          "--head", branch, "--title", title, "--body-file", str(body))
