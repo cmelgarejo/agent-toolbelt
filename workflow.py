@@ -1,6 +1,6 @@
 """Durable manual handoffs and an independent command gate."""
 import argparse
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, closing, redirect_stdout
 import io
 import tempfile
 import hashlib
@@ -16,6 +16,7 @@ from pathlib import Path
 
 from diagnostics import compact_diagnostic, run_doctor
 from reporting import render_report
+from terminal_ui import run_tui
 from publication import run_pr
 from pr_review import run_pr_review
 from office_watch import watch_office
@@ -105,9 +106,11 @@ def run(render):
                              help="Write local status snapshots for Pixtuoid")
     watch.add_argument("--once", action="store_true", help="Send the saved status once and exit")
     listing = commands.add_parser("runs", help="List runs for a checkout")
-    scope = listing.add_mutually_exclusive_group()
-    scope.add_argument("--repo", type=Path, help="Target checkout (default: current checkout)")
-    scope.add_argument("--all", action="store_true", help="List runs across projects")
+    terminal = commands.add_parser("tui", help="Browse saved runs in the terminal")
+    for command in (listing, terminal):
+        scope = command.add_mutually_exclusive_group()
+        scope.add_argument("--repo", type=Path, help="Target checkout (default: current checkout)")
+        scope.add_argument("--all", action="store_true", help="Show runs across projects")
     doctor = commands.add_parser("doctor", help="Check Python, Git, and harness startup")
     doctor.add_argument("--repo", type=Path, default=Path.cwd(), help="Target checkout")
     doctor.add_argument("--harness", action="append", choices=HARNESSES,
@@ -153,6 +156,8 @@ def run(render):
             return (watch_pixtuoid if args.pixtuoid is not None else watch_office)(home, args)
         if args.action == "pr-review":
             return run_pr_review(args, home, launch_harness)
+        if args.action == "tui":
+            return browse_runs(home, args)
         if args.action == "doctor":
             repo = args.repo.resolve(strict=True)
             if not repo.is_dir():
@@ -517,26 +522,61 @@ def run_status(row, history):
                 phase_metrics=phase_metrics(history))
 
 
-def list_runs(db, args):
-    repo = (args.repo or Path.cwd()).resolve()
+def find_runs(db, repo, include_all):
     rows = db.execute("""
         SELECT runs.id, runs.request, runs.repo, runs.phase, events.data, events.timestamp
         FROM runs JOIN events ON events.task = runs.id AND events.kind = 'started'
         ORDER BY events.id DESC
     """)
-    print("RUN ID  WORKFLOW  PHASE  STARTED (UTC)  REQUEST")
     for row in rows:
         started = json.loads(row["data"])
         checkout = Path(row["repo"])
         worktree = started.get("worktree")
         source = Path(worktree["source"]) if worktree else checkout
-        if not args.all and not (repo.is_relative_to(source) or repo.is_relative_to(checkout)
-                                 or checkout.is_relative_to(repo)):
+        if not include_all and not (repo.is_relative_to(source) or repo.is_relative_to(checkout)
+                                    or checkout.is_relative_to(repo)):
             continue
         name = started.get("recipe", {}).get("name", "legacy")
-        request = " ".join(row["request"].split())
-        print(f"{row['id']}  {name}  {row['phase']}  {row['timestamp']}  {request}")
+        yield dict(id=row["id"], phase=row["phase"], timestamp=row["timestamp"],
+                   workflow=name, request=" ".join(row["request"].split()))
+
+
+def list_runs(db, args):
+    repo = (args.repo or Path.cwd()).resolve()
+    print("RUN ID  WORKFLOW  PHASE  STARTED (UTC)  REQUEST")
+    for row in find_runs(db, repo, args.all):
+        print("{id}  {workflow}  {phase}  {timestamp}  {request}".format(**row))
     return 0
+
+
+def run_history(db, task):
+    rows = db.execute("SELECT * FROM events WHERE task=? ORDER BY id", (task,))
+    return [dict(id=row["id"], type=row["kind"], timestamp=row["timestamp"], **json.loads(row["data"]))
+            for row in rows]
+
+
+def browse_runs(home, args):
+    path = home / "runs.db"
+    uri = path.as_uri() + "?mode=ro"
+    repo = (args.repo or Path.cwd()).resolve()
+
+    def load_runs():
+        if not path.is_file():
+            return []
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            return list(find_runs(db, repo, args.all))
+
+    def load_report(task):
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            row = db.execute("SELECT * FROM runs WHERE id=?", (task,)).fetchone()
+            if row is None:
+                return "Run no longer available. Press Esc to return to the list."
+            return render_report(run_status(row, run_history(db, task)))
+
+    return run_tui(load_runs, load_report, "All projects" if args.all else str(repo))
 
 
 def record_publication(db, task, commit, target, branch):
@@ -584,8 +624,7 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
     phase, turn = row["phase"], row["turn"]
     if expected_phase is not None and phase != expected_phase:
         raise ValueError(f"Run moved from {expected_phase} to {phase}; retry from its current phase")
-    history = [dict(id=r["id"], type=r["kind"], timestamp=r["timestamp"], **json.loads(r["data"]))
-               for r in db.execute("SELECT * FROM events WHERE task=? ORDER BY id", (task,))]
+    history = run_history(db, task)
     recipe = history[0].get("recipe")
     if args.action == "pr":
         return run_pr(run_status(row, history), args, home, snapshot,
