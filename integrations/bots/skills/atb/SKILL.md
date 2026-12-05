@@ -39,6 +39,34 @@ Keep the user-facing updates, approval decisions, and final completion
 decision with the orchestrator. If the host has no delegation tools, perform
 the same responsibilities yourself and identify self-review.
 
+## Coordinate a feature across PRs
+
+During Plan, split work into reviewable subtasks when it can ship safely in
+pieces. For each subtask record its ID, scope and owned paths, acceptance
+criteria, dependencies, and target branch. Agree on who can publish and merge.
+Include the split and integration check in the versioned plan when HIL is on.
+
+- Start independent subtasks in parallel when the host supports it. Use a
+  separate branch and checkout or Git worktree for each writer. Serialize
+  overlapping edits and wait for dependencies before starting dependent work
+  on a base that includes them. If a dependent draft already exists, refresh
+  it against that base and repeat its checks and review.
+- Run implementation, QA, and review for each subtask. Record the PR and its
+  reviewed head SHA with the handoff. Before merging, confirm the PR targets
+  the intended branch, its prerequisites are merged and included in the
+  reviewed head, and its required checks and reviews pass. Recheck stale or
+  changed heads, conflicts, and branch protection before progressing.
+- Keep merge decisions with the orchestrator. When authorized, merge
+  eligible PRs in dependency order through the repository's normal controls,
+  pinning each merge to its reviewed head when the tool supports it. If
+  someone else must merge, record the eligible PRs and wait for observable
+  merge results before unblocking dependents. Preserve progress and report
+  the specific blocker when a PR cannot merge.
+- After the merges, confirm every planned PR is included in the target
+  branch. Run the feature-level check from a clean checkout of its resulting
+  revision and record the commit, command, result, and remaining issues.
+  Document the PRs and merge order before closing the feature.
+
 ## Use ATB's companion skills
 
 Check the host's installed skills at intake. Load and pass along the relevant

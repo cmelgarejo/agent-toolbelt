@@ -39,6 +39,24 @@ Record each delegate's role, scope and evidence in the test transcript. On
 single-agent hosts, confirm the same phases run and review is identified as
 self-review.
 
+## Multiple PRs for one feature
+
+OpenMausBot can delegate bounded work to other bots and return their status
+to the parent conversation. It can also use Git and GitHub when configured.
+Use delegation for independent slices and give each writer a separate
+checkout. The atb skill tells the orchestrator how to track PR dependencies,
+verify each reviewed head, coordinate merges, and run the final check.
+[OpenMausBot delegation](https://docs.openmausbot.com/docs/features/chat-and-teams) ·
+[OpenMausBot GitHub setup](https://docs.openmausbot.com/docs/connected-apps/github-sign-in)
+
+To try the coordination, use a disposable GitHub repository and ask for
+three slices with separate files. Make the third depend on the first and
+give the feature a check that reads all three files. Verify the first two
+can run together, the third waits for the first merge, and the final check
+runs against the integrated target revision. Record the delegate handoffs,
+PR numbers and heads, merge order, and final check evidence. This scenario
+remains pending on a live bot.
+
 ## Acceptance test
 
 Run this from the Toolbelt checkout on the machine where the bot will edit
