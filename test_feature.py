@@ -145,8 +145,10 @@ class FeatureTest(unittest.TestCase):
     def test_manifest_rejects_duplicate_task_ids(self):
         with tempfile.TemporaryDirectory() as directory:
             manifest = Path(directory) / "feature.json"
+            first = json.dumps({"pr": 1, "head": "1" * 40})
+            second = json.dumps({"pr": 2, "head": "2" * 40})
             manifest.write_text(
-                '{"base":"main","check":"true","tasks":{"api":{"pr":1},"api":{"pr":2}}}'
+                '{"base":"main","check":"true","tasks":{"api":' + first + ',"api":' + second + '}}'
             )
             with self.assertRaisesRegex(ValueError, "Duplicate feature manifest key 'api'"):
                 load_feature(manifest)
