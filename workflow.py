@@ -27,6 +27,10 @@ from recipes import AGENT_PHASES, COMMAND_PHASES, QUALITY_CHECKS, RECIPES, resol
 from skill_config import load_phase_skills, read_config
 
 
+APPROVAL_REQUIRED = 3
+APPROVABLE_PHASES = ("plan", "design")
+
+
 HARNESSES = ("codex", "pi", "claude", "opencode", "gemini", "agy", "grok")
 
 
@@ -86,6 +90,9 @@ def run(render):
         else:
             sub.add_argument("--events", action="store_true")
             sub.add_argument("--log", type=int)
+    approve = commands.add_parser("approve", help="Approve the pending plan or design handoff")
+    approve.add_argument("id")
+    approve.add_argument("--log", type=int, required=True, help="ID of the handoff you reviewed")
     report = commands.add_parser("report", help="Render a saved run as Markdown")
     report.add_argument("id")
     publication = commands.add_parser("pr", help="Preview or publish a draft GitHub PR")
@@ -132,6 +139,8 @@ def run(render):
         recipe.add_argument("--criterion", action="append", default=[])
         recipe.add_argument("--worktree", action="store_true", help="Create a branch and an isolated Git worktree")
         recipe.add_argument("--check", help="Trusted test command for this run")
+        recipe.add_argument("--human-review", action="store_true",
+                            help="Pause for human approval after plan and design phases")
         recipe.add_argument("--repairs", type=int, default=1, help="Automatic repairs per invocation")
         for phase in HANDOFF_FIELDS:
             recipe.add_argument(f"--{phase}", choices=HARNESSES)
@@ -185,7 +194,7 @@ def run(render):
             """)
             if args.action == "runs":
                 return list_runs(db, args)
-            if args.action == "start" or getattr(args, "result", None):
+            if args.action in ("start", "approve") or getattr(args, "result", None):
                 db.execute("BEGIN IMMEDIATE")
             if args.action in ("workflow", "sdlc"):
                 with ExitStack() as resources, db:
@@ -228,6 +237,7 @@ HANDOFF_FIELDS = {
     "plan": {"steps": ["Concrete implementation step"],
              "affected_paths": ["repo-relative path"],
              "checks": ["How to verify the change"]},
+    "design": {"markdown": "Proposed design, alternatives and tradeoffs"},
     "review": {"verdict": "pass or repair",
                "findings": ["Evidence against the acceptance criteria"]},
     "document": {"markdown": "Documentation for the delivered change"},
@@ -398,6 +408,9 @@ def create_recipe_run(db, args, home, resources):
                      if item["phase"] == "plan" and item.get("details")), None)
         if plan is None:
             raise ValueError(f"Run {args.source} has no accepted plan")
+        pending = pending_approval(run_history(db, args.source))
+        if pending and pending["log"] == plan["log"]:
+            raise ValueError(f"Run {args.source} has a plan waiting for human approval")
     repo = args.repo.resolve(strict=True) if args.repo else (
         Path(source["repo"]) if source else Path.cwd().resolve()
     )
@@ -419,6 +432,10 @@ def create_recipe_run(db, args, home, resources):
         worktree = json.loads(started[0]).get("worktree") if started else None
     recipe = resolve_recipe(repo, name, args.check, HANDOFF_FIELDS)
     recipe["repairs"] = args.repairs
+    if args.human_review:
+        recipe["human_review"] = [phase for phase in recipe["phases"] if phase in APPROVABLE_PHASES]
+        if not recipe["human_review"]:
+            raise ValueError("--human-review requires a plan or design phase")
     recipe["harnesses"] = {phase: getattr(args, phase) for phase in HANDOFF_FIELDS
                            if getattr(args, phase)}
     initial = snapshot(repo)
@@ -510,19 +527,30 @@ def recipe_checks(db, row, recipe, token):
     return int(not passed)
 
 
+def pending_approval(history):
+    latest = next((entry for entry in reversed(history)
+                   if entry["type"] in ("approval_requested", "approval_granted")), None)
+    if latest and latest["type"] == "approval_requested":
+        return {key: latest[key] for key in ("phase", "attempt", "log", "next")}
+    return None
+
+
 def run_status(row, history):
     last_attempt = next((entry for entry in reversed(history)
                          if entry["type"] in ("attempt_started", "attempt_finished")), None)
+    approval = pending_approval(history)
     latest = history[-1]
     stop_reason = latest.get("diagnostic")
     if latest["type"] == "attempt_started":
         stop_reason = "No outcome recorded. Confirm the harness has stopped before retrying."
     elif latest["type"] == "verified" and latest["next"] == "implement":
         stop_reason = "Verification failed. See the verified event for evidence."
+    if approval:
+        stop_reason = f"Waiting for human approval of {approval['phase']} (log {approval['log']})."
     return dict(dict(row), criteria=json.loads(row["criteria"]), baseline=json.loads(row["baseline"]),
                 history=history, last_attempt=last_attempt, stop_reason=stop_reason,
                 recipe=history[0].get("recipe"), worktree=history[0].get("worktree"),
-                phase_metrics=phase_metrics(history))
+                phase_metrics=phase_metrics(history), pending_approval=approval)
 
 
 def find_runs(db, repo, include_all):
@@ -648,12 +676,28 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
         else:
             print(json.dumps(run_status(row, history), indent=2))
         return 0
+    approval = pending_approval(history)
+    token = f"{task}/{turn}/{phase}"
+    if args.action == "approve":
+        if not approval or approval["attempt"] != token:
+            raise ValueError("This run has no pending human approval")
+        if args.log != approval["log"]:
+            raise ValueError(f"Pending {phase} handoff is log {approval['log']}; review that exact log")
+        event(db, task, "approval_granted", **approval)
+        db.execute("UPDATE runs SET phase=?, turn=turn+1 WHERE id=?", (approval["next"], task))
+        print(approval["next"])
+        return 0
+    if approval:
+        if raw is not None or getattr(args, "result", None):
+            raise ValueError("A handoff already awaits human approval")
+        print(f"atb: waiting for human approval of {phase} (log {approval['log']}). "
+              f"See `atb status {task} --log {approval['log']}`.", file=sys.stderr)
+        return APPROVAL_REQUIRED
     if phase == "completed":
         if getattr(args, "result", None) or getattr(args, "harness", None) or raw is not None:
             raise ValueError("Run already completed")
         print("completed")
         return 0
-    token = f"{task}/{turn}/{phase}"
     if phase in COMMAND_PHASES:
         if args.action != "run":
             raise ValueError(f"{phase} runs a project command; use atb resume {task}")
@@ -799,6 +843,10 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
     if recipe and phase == "review":
         event(db, task, "phase_finished", attempt=token, phase=phase, next=target, passed=passed,
               diagnostic=None if passed else "Review requested repairs. See the review handoff.")
+    if recipe and phase in recipe.get("human_review", ()):
+        event(db, task, "approval_requested", phase=phase, attempt=token, log=log, next=target)
+        print("approval_required")
+        return 0
     db.execute("UPDATE runs SET phase=?, turn=turn+1 WHERE id=?", (target, task))
     print(target)
     return int(not passed)

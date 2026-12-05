@@ -43,6 +43,22 @@ Use `atb status <run-id>` to find the branch and path. Resume with the same `TOO
 
 Find the documentation handoff's log ID in `atb status <run-id> --events` and read it with `atb status <run-id> --log <log-id>`. Commit and publish the changes when you're ready.
 
+### Approve a plan or design before implementation
+
+Use `--human-review` to pause an SDLC run after saving its plan. The `sdlc-design` workflow adds a design phase and, with the same flag, pauses again after saving the proposed design.
+
+```sh
+atb workflow sdlc-design --human-review --worktree "Add a health endpoint" --check 'python3 -m unittest'
+atb report "$RUN"
+atb status "$RUN" --log "$LOG"
+atb approve "$RUN" --log "$LOG"
+atb resume "$RUN"
+```
+
+Copy the run ID and pending handoff log ID from ATB. An approval applies to that exact handoff. `atb approve` records the decision and advances the saved phase. `atb resume` runs the next phase. While ATB waits, automatic execution exits with code 3. Repeat the review and approval commands for the design if the workflow includes one. Omitting the flag runs the usual automatic workflow.
+
+Run the approval tests locally with `python3 -B -m unittest test_workflow.WorkflowTest.test_human_review_waits_for_exact_plan_and_design test_workflow.WorkflowTest.test_optional_human_review_on_standard_sdlc`.
+
 ### Read or export a run report
 
 ```sh

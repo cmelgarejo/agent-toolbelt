@@ -22,7 +22,12 @@ def render_report(run, public=False):
         last_failure = next((event for event in reversed(run["history"]) if event.get("diagnostic")), None)
         if last_failure:
             lines.append(f"- Last recorded issue ({last_failure['phase']}): {last_failure['diagnostic']}")
-    if run["phase"] != "completed":
+    approval = run.get("pending_approval")
+    if approval and not public:
+        log = approval["log"]
+        lines += [f"- Review handoff: `atb status {shlex.quote(run_id)} --log {log}`",
+                  f"- Approve: `atb approve {shlex.quote(run_id)} --log {log}`"]
+    elif run["phase"] != "completed":
         lines.append(f"- Resume: `atb resume {shlex.quote(run_id)}`")
     lines += ["", "## Request", "", run["request"]]
     if run["criteria"]:
@@ -44,6 +49,7 @@ def render_report(run, public=False):
     lines += ["", "## Phase evidence", ""]
     evidence = []
     document = None
+    design = None
     for event in events:
         kind = event["type"]
         if kind == "handoff":
@@ -54,8 +60,12 @@ def render_report(run, public=False):
                 evidence.append("  - Changed: " + ", ".join(details["changed_paths"]))
             if details.get("verdict"):
                 evidence.append(f"  - Verdict: `{details['verdict']}`")
+            if phase == "design":
+                design = details.get("markdown")
             if phase == "document" and details.get("markdown"):
                 document = details["markdown"]
+        elif kind == "approval_granted":
+            evidence.append(f"- **{event['phase']}**: human approval recorded (log {event['log']}).")
         elif kind in ("checked", "verified"):
             name = event.get("check", "verification")
             if kind == "checked":
@@ -73,6 +83,8 @@ def render_report(run, public=False):
             evidence.append(f"- **{event['phase']} attempt** ({event['harness']}): "
                             "no outcome recorded.")
     lines.extend(evidence or ["No phase evidence recorded yet."])
+    if design and not public:
+        lines += ["", "## Design", "", design]
     if document:
         lines += ["", "## Documentation", "", document]
     return "\n".join(lines)

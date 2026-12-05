@@ -17,6 +17,7 @@ PHASE_ROLES = {
     "prompt": "pm",
     "explore": "res",
     "plan": "arch",
+    "design": "arch",
     "implement": "dev",
     "test": "qa",
     "quality": "qa",
@@ -67,7 +68,11 @@ def apply_event(states, kind, data):
             state = "planning" if phase == "plan" else "working"
         elif kind == "handoff":
             state = "blocked" if data.get("details", {}).get("verdict") == "repair" else "done"
-        elif kind == "attempt_finished":
+        elif kind == "approval_requested":
+            state = "approval"
+        elif kind == "approval_granted":
+            state = "done"
+        elif kind == "attempt_finished" and states.get(phase) != "approval":
             state = "done" if data["outcome"] == "accepted" else "blocked"
         elif kind == "phase_finished":
             state = "done" if data["passed"] else "blocked"
@@ -87,7 +92,9 @@ def office_status(run_id, phase, states):
     for stage, state in displayed.items():
         role = PHASE_ROLES[stage]
         agents[role] = {"role": role, "task": stage, "status": state}
-        if stage == "pr" and state == "done":
+        if state == "approval":
+            agents[role].update(status="blocked", label="Waiting for human approval")
+        elif stage == "pr" and state == "done":
             agents[role]["label"] = "Draft PR opened"
         elif stage == "document" and state == "done":
             agents[role]["label"] = "Documentation ready"

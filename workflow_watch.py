@@ -22,6 +22,7 @@ class RunProjection:
     blocked: bool = False
     test: str | None = None
     draft_pr: bool = False
+    awaiting_approval: bool = False
 
     def apply(self, kind, data):
         phase = data.get("phase")
@@ -42,6 +43,10 @@ class RunProjection:
             checked = data["exit_code"] == 0 and data["before"] == data["after"]
             self.blocked = not (checked and data["verdict"] == "pass")
             self.test = "pass" if checked else "fail"
+        elif kind == "approval_requested":
+            self.awaiting_approval = True
+        elif kind == "approval_granted":
+            self.awaiting_approval = False
         elif kind == "pr_published":
             self.draft_pr = True
 
@@ -49,6 +54,8 @@ class RunProjection:
         status = "pending"
         if phase == "completed":
             status = "completed"
+        elif self.awaiting_approval:
+            status = "blocked"
         elif self.active and self.active[0] == phase:
             status = "running"
         elif self.blocked:
