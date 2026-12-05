@@ -63,20 +63,20 @@ def includes(repo, target, ancestor, revision):
     return status in ("ahead", "identical")
 
 
-def record_merge(view, name, task, merged):
+def merged_commit(view, name, task):
     commit = (view.get("mergeCommit") or {}).get("oid")
     if not commit:
         print(f"{name}: waiting for the merge commit for PR #{task['pr']}", flush=True)
         return
     if not SHA.fullmatch(commit):
         raise ValueError(f"PR #{task['pr']} returned an invalid merge commit")
-    merged[name] = commit
-    print(f"{name}: merged PR #{task['pr']} at {commit}", flush=True)
+    return commit
 
 
 def coordinate(repo, target, base, tasks):
     views = {name: view_pr(repo, target, base, task) for name, task in tasks if "pr" in task}
     merged = {}
+    base_revision = None
     for name, task in tasks:
         view = views.get(name)
         deps = task.get("depends_on", [])
@@ -95,7 +95,16 @@ def coordinate(repo, target, base, tasks):
             print(message, flush=True)
             continue
         if view["state"] == "MERGED":
-            record_merge(view, name, task, merged)
+            commit = merged_commit(view, name, task)
+            if commit is None:
+                continue
+            if base_revision is None:
+                base_revision = target_tip(repo, base)
+            if not includes(repo, target, commit, base_revision):
+                print(f"{name}: {base} at {base_revision} lacks merge {commit}", flush=True)
+                continue
+            merged[name] = commit
+            print(f"{name}: merged PR #{task['pr']} at {commit}", flush=True)
             continue
         if view["state"] != "OPEN" or view["mergeStateStatus"] != "CLEAN":
             print(f"{name}: PR #{task['pr']} waiting ({view['state']}, {view['mergeStateStatus']})", flush=True)

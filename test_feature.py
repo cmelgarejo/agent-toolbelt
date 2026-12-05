@@ -49,7 +49,8 @@ class FeatureTest(unittest.TestCase):
                 "mergeCommit": {"oid": api_merge} if merged else None,
             })
 
-        with patch("feature.gh", side_effect=github), contextlib.redirect_stdout(io.StringIO()) as output:
+        with patch("feature.gh", side_effect=github), patch("feature.target_tip", return_value=api_merge), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks), {})
             self.assertIn("docs: PR #2 ready to merge in GitHub", output.getvalue())
             self.assertIn("ui: waiting for api", output.getvalue())
@@ -79,6 +80,30 @@ class FeatureTest(unittest.TestCase):
                     self.assertEqual(run_feature(["integrate", str(manifest)]), 1)
                     check.assert_not_called()
                     self.assertIn("ui: waiting for api", output.getvalue())
+
+    def test_target_must_contain_prerequisite_before_dependents_are_ready(self):
+        prerequisite_merge = "a" * 40
+        base_tip = "b" * 40
+        dependent_head = "c" * 40
+        tasks = [
+            ("api", {"pr": 1, "head": "1" * 40}),
+            ("ui", {"depends_on": ["api"]}),
+            ("cli", {"pr": 2, "head": dependent_head, "depends_on": ["api"]}),
+        ]
+        views = [
+            {"state": "MERGED", "mergeCommit": {"oid": prerequisite_merge}},
+            {"state": "OPEN", "mergeStateStatus": "CLEAN"},
+        ]
+        with patch("feature.view_pr", side_effect=views), patch("feature.target_tip", return_value=base_tip), \
+                patch("feature.gh", return_value="diverged") as github, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks), {})
+        github.assert_called_once_with(Path("."), "api",
+                                       f"repos/owner/repo/compare/{prerequisite_merge}...{base_tip}",
+                                       "--jq", ".status")
+        self.assertIn(f"main at {base_tip} lacks merge {prerequisite_merge}", output.getvalue())
+        self.assertIn("ui: waiting for api", output.getvalue())
+        self.assertIn("cli: waiting for api", output.getvalue())
 
     def test_fetch_uses_the_advertised_sha_and_reports_target_movement(self):
         revision = "a" * 40

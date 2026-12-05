@@ -178,7 +178,9 @@ change between an eligibility check and the merge request. The feature
 commands leave the merge action to the operator in GitHub.
 
 An eligible PR must be open and clean in GitHub, and its reviewed head
-must include its prerequisite merge commits. If a head changes, review it
+must include its prerequisite merge commits. ATB also checks that those
+merges still belong to the current target history before unblocking any
+dependents. If a head changes, review it
 before updating the manifest. Rerun after resolving conflicts or when a
 pending merge is confirmed.
 
