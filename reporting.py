@@ -125,9 +125,12 @@ def render_pr_body(run, changed_paths):
     implementation = handoffs.get("implement", {}).get("summary")
     worktree = run.get("worktree") or {}
     paths = {run.get("repo"), worktree.get("path"), worktree.get("source")}
-    # Match whole absolute path components in prose, without altering changed files.
-    patterns = [re.compile(r"(?<![\w./~-])" + re.escape(path) + r"""(?=$|[/\s"'`<>()[\]{};&|])""")
-                for path in sorted((path for path in paths if path and path != "/"), key=len, reverse=True)]
+    # Redact known checkout prefixes in prose regardless of trailing
+    # punctuation. The Git-derived paths are rendered separately.
+    spellings = {spelling for path in paths if path and path != "/"
+                 for spelling in (path, re.sub(r"([ \t])", r"\\\1", path))}
+    patterns = [re.compile(r"(?<![\w./~-])" + re.escape(path))
+                for path in sorted(spellings, key=len, reverse=True)]
 
     def public_text(value):
         for pattern in patterns:
@@ -173,7 +176,8 @@ def render_pr_body(run, changed_paths):
     if review.get("verdict"):
         lines.append(f"- **Review**: {review['verdict']}.")
         lines.extend(public_bullet(public_text(finding), indent="  ") for finding in review.get("findings", []))
-    return "\n".join(lines)
+    # Saved runs can contain text accepted before the handoff validation.
+    return "\n".join(lines).encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
 RAW_HTML_START = re.compile(r"<(?:[!?]|/?[A-Za-z][A-Za-z0-9-]*(?=[ \t\r\n/>]|$))")

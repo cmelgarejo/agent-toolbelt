@@ -307,6 +307,10 @@ def handoff_details(result, phase):
         for name, value in pr.items():
             if not isinstance(value, str) or not value.strip() or len(value) > PR_FIELDS[name][1]:
                 raise ValueError(f"Invalid document handoff field: pr.{name}")
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                raise ValueError(f"Document handoff field pr.{name} must contain valid Unicode") from None
         details["pr"] = pr
     return {"schema_version": version, **details}
 

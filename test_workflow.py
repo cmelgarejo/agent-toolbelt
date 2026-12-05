@@ -690,6 +690,41 @@ class PRDescriptionTest(unittest.TestCase):
         sections = {field: "Fixture section" for field in PR_FIELDS}
         self.assertEqual(handoff_details({**handoff, "pr": sections}, "document")["pr"], sections)
 
+    def test_document_handoff_rejects_invalid_unicode(self):
+        from reporting import PR_FIELDS
+        from workflow import handoff_details
+
+        sections = {field: "Fixture section" for field in PR_FIELDS}
+        sections["context"] = "\ud800"
+        handoff = {"schema_version": 1, "markdown": "Documented change", "pr": sections}
+        with self.assertRaisesRegex(ValueError, "pr.context must contain valid Unicode"):
+            handoff_details(handoff, "document")
+
+    def test_publication_prepares_body_before_pushing(self):
+        from argparse import Namespace
+        from unittest.mock import Mock, patch
+        from publication import run_pr
+
+        branch = "atb/fixture"
+        url = "https://github.com/owner/repo.git"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            commands = {
+                ("check-ref-format", "refs/heads/main"): "",
+                ("remote", "get-url", "origin"): url,
+                ("remote", "get-url", "--push", "--all", "origin"): url,
+                ("rev-parse", "HEAD"): "1" * 40,
+            }
+            record_commit = Mock()
+            with patch("publication.verified_checkout", return_value=(home, branch, "2" * 40, True)), \
+                    patch("publication.existing_pr", return_value=None), \
+                    patch("publication.git", side_effect=lambda repo, *args: commands[args]), \
+                    patch("publication.pr_body", return_value="\ud800"):
+                with self.assertRaises(UnicodeEncodeError):
+                    run_pr({"id": "fixture", "request": "Change answer"},
+                           Namespace(publish=True, base="main"), home, Mock(), record_commit, Mock())
+            record_commit.assert_not_called()
+
     def test_legacy_description_preserves_paths_and_changes_heading(self):
         from reporting import render_pr_body
 
@@ -705,6 +740,24 @@ class PRDescriptionTest(unittest.TestCase):
         self.assertIn("## Changes\n\n### Changed files", body)
         self.assertIn("Update release notes", body)
 
+
+    def test_legacy_prose_redacts_checkout_paths_and_renders_as_utf8(self):
+        from reporting import render_pr_body
+
+        run = {
+            "request": "Reproduced in /tmp/app.",
+            "repo": "/tmp/app", "criteria": [],
+            "worktree": {"path": "/tmp/my repo"},
+            "history": [{"type": "handoff", "phase": "document", "details": {
+                "markdown": r"Also checked /tmp/app, and /tmp/my\ repo." + " Saved text: \ud800"
+            }}],
+        }
+        body = render_pr_body(run, ["docs/tmp/app/test.py"])
+        self.assertIn("Reproduced in [local checkout path omitted].", body)
+        self.assertIn(r"[local checkout path omitted]. Saved text: \ud800", body)
+        self.assertNotIn(r"/tmp/my\ repo", body)
+        self.assertIn("- `docs/tmp/app/test.py`", body)
+        body.encode("utf-8")
 
     def test_published_evidence_keeps_commands_in_the_local_report(self):
         from reporting import render_pr_body

@@ -170,11 +170,11 @@ def run_pr(run, args, home, snapshot, record_commit, record_pr):
             git(repo, "commit", "-m", title, "-m", f"Toolbelt-Run: {run['id']}")
         verified_checkout(run, snapshot)
         commit = git(repo, "rev-parse", "HEAD")
-        record_commit(commit, target, branch)
-        git(repo, "push", "--", "origin", f"{commit}:refs/heads/{branch}")
         with TemporaryDirectory(prefix="atb-pr-") as directory:
             body = Path(directory) / "body.md"
             body.write_text(pr_body(run, repo, (base_revision, commit)) + "\n", encoding="utf-8")
+            record_commit(commit, target, branch)
+            git(repo, "push", "--", "origin", f"{commit}:refs/heads/{branch}")
             try:
                 url = gh(repo, "pr", "create", "--draft", "--repo", target, "--base", args.base,
                          "--head", branch, "--title", title, "--body-file", str(body))
