@@ -1,4 +1,4 @@
-"""Publish a local, versioned projection of a Toolbelt run for Pixtuoid."""
+"""Publish a local, versioned projection of a Toolbelt run for local visualizers."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ class RunProjection:
 
 
 def write_snapshot(path, payload):
-    # Pixtuoid can scan the directory at any point in the write.
+    # The visualizer can scan the directory at any point in the write.
     stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                          prefix=".atb-", delete=False)
     temporary = Path(stream.name)
@@ -71,14 +71,14 @@ def write_snapshot(path, payload):
         temporary.unlink(missing_ok=True)
 
 
-def watch_pixtuoid(home, args):
+def watch_snapshot(home, args, directory):
     if not re.fullmatch(r"[0-9a-f]{32}", args.id):
-        raise ValueError("Pixtuoid requires a 32-character Toolbelt run ID")
+        raise ValueError("Expected a 32-character Toolbelt run ID")
     database = home / "runs.db"
     if not database.is_file():
         raise ValueError(f"No runs database at {database}. Use the same TOOLBELT_HOME as the run.")
 
-    path = args.pixtuoid.expanduser().resolve() / f"{args.id}.json"
+    path = directory.expanduser().resolve() / f"{args.id}.json"
     projection = RunProjection()
     cursor, last_sent = 0, None
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:

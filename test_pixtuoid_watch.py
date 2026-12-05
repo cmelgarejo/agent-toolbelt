@@ -87,6 +87,11 @@ class PixtuoidWatchTest(unittest.TestCase):
         self.expect("implement", "blocked", "fail")
         self.assertEqual(self.database.read_bytes(), before)
 
+    def test_pixel_agents_uses_the_same_local_snapshot(self):
+        self.write("completed", ("phase_finished", dict(phase="test", passed=True)))
+        self.atb("watch", self.run, "--pixel-agents", self.directory, "--once")
+        self.expect("completed", "completed", "pass")
+
     def test_legacy_verify_distinguishes_command_result_from_review_verdict(self):
         self.write("implement", ("verified", dict(phase="verify", verdict="repair", exit_code=0,
                                                   before={}, after={})))
