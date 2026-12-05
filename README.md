@@ -59,6 +59,10 @@ Copy the run ID and pending handoff log ID from ATB. An approval applies to that
 
 Run the approval tests locally with `python3 -B -m unittest test_workflow.WorkflowTest.test_human_review_waits_for_exact_plan_and_design test_workflow.WorkflowTest.test_optional_human_review_on_standard_sdlc`.
 
+### Read a run from OpenMausBot, OpenBot, or Rakazo
+
+The [local MCP bridge](integrations/bots/README.md) lets a bot read one run's status and the plan or design awaiting approval. Record approvals in the Toolbelt CLI.
+
 ### Read or export a run report
 
 ```sh
