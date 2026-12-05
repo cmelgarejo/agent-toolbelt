@@ -122,7 +122,19 @@ def render_pr_body(run, changed_paths):
     document = handoffs.get("document", {}).get("details", {})
     pr = document.get("pr", {})
     implementation = handoffs.get("implement", {}).get("summary")
-    lines = [f"**Change type:** {pr.get('type', 'Unspecified')}"]
+    worktree = run.get("worktree") or {}
+    paths = {run.get("repo"), worktree.get("path"), worktree.get("source")}
+    # Match whole absolute path components in prose and commands only.
+    patterns = [re.compile(r"(?<![\w./~-])" + re.escape(path) + r"""(?=$|[/\s"'`<>()[\]{}])""")
+                for path in sorted((path for path in paths if path and path != "/"), key=len, reverse=True)]
+
+    def public_text(value):
+        for pattern in patterns:
+            value = pattern.sub(".", value)
+        return value
+
+    change_type = " ".join(public_text(pr.get("type", "Unspecified")).split())
+    lines = [f"**Change type:** {change_type}"]
     sections = [
         ("Context and impact", pr.get("context") or run["request"]),
         ("Root cause analysis", pr.get("root_cause") or "No root cause analysis was recorded."),
@@ -137,7 +149,7 @@ def render_pr_body(run, changed_paths):
         if text or (title == "Changes" and changed_paths):
             lines.extend(("", f"## {title}"))
             if text:
-                lines.extend(("", text))
+                lines.extend(("", close_markdown_fence(public_text(text))))
         if title == "Changes" and changed_paths:
             lines.extend(("", "### Changed files", ""))
             for path in changed_paths:
@@ -146,11 +158,11 @@ def render_pr_body(run, changed_paths):
                 lines.append(f"- {code_span(printable)}")
 
     if run["criteria"]:
-        lines.extend(("", "## Acceptance criteria", "", *(f"- {item}" for item in run["criteria"])))
+        lines.extend(("", "## Acceptance criteria", "", *(public_bullet(public_text(item)) for item in run["criteria"])))
     lines.extend(("", "## Verification evidence", ""))
     for name, check in checks.items():
         outcome = "pass" if check["passed"] else "failed"
-        command = check["command"]
+        command = public_text(check["command"])
         result = f"- **{name}**: {outcome}, exit {check['exit_code']}."
         if "\n" in command:
             fence = "`" * max(3, fence_length(command))
@@ -163,17 +175,31 @@ def render_pr_body(run, changed_paths):
     review = handoffs.get("review", {}).get("details", {})
     if review.get("verdict"):
         lines.append(f"- **Review**: {review['verdict']}.")
-        lines.extend(f"  - {finding}" for finding in review.get("findings", []))
+        lines.extend(public_bullet(public_text(finding), indent="  ") for finding in review.get("findings", []))
+    return "\n".join(lines)
 
-    body = "\n".join(lines)
-    # Handoffs and commands can mention these absolute paths even though the
-    # checkout metadata is private. Rewrite more specific paths first.
-    worktree = run.get("worktree") or {}
-    paths = {run.get("repo"), worktree.get("path"), worktree.get("source")}
-    for path in sorted((path for path in paths if path and path != "/"), key=len, reverse=True):
-        boundary = r"""(?=$|[/\s"'`<>()[\]{}])"""
-        body = re.sub(re.escape(path) + boundary, ".", body)
-    return body
+
+def close_markdown_fence(text):
+    """Keep an unfinished fenced example inside its own PR section."""
+    fence = ""
+    for line in text.splitlines():
+        match = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
+        if not match:
+            continue
+        marker, suffix = match.groups()
+        if fence:
+            if marker.startswith(fence) and not suffix.strip():
+                fence = ""
+        elif marker[0] != "`" or "`" not in suffix:
+            fence = marker
+    return f"{text}\n{fence}" if fence else text
+
+
+def public_bullet(text, indent=""):
+    lines = close_markdown_fence(text).splitlines()
+    if not lines:
+        return indent + "-"
+    return "\n".join([f"{indent}- {lines[0]}", *(f"{indent}  {line}" for line in lines[1:])])
 
 
 def fence_length(value):

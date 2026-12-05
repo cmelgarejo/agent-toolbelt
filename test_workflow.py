@@ -695,12 +695,26 @@ class PRDescriptionTest(unittest.TestCase):
                          "exit_code": 0, "command": "python /tmp/app-tools/check.py /tmp/app/test.py"}],
             "request": "Update release notes", "criteria": [], "repo": "/tmp/app",
         }
-        body = render_pr_body(run, ["notes\n\nrelease.md", " notes.txt "])
+        body = render_pr_body(run, ["notes\n\nrelease.md", " notes.txt ", "docs/tmp/app/test.py"])
         self.assertIn(r"- `notes\n\nrelease.md`", body.splitlines())
         self.assertIn("- `  notes.txt  `", body.splitlines())
+        self.assertIn("- `docs/tmp/app/test.py`", body.splitlines())
         self.assertIn("## Changes\n\n### Changed files", body)
         self.assertIn("python /tmp/app-tools/check.py ./test.py", body)
         self.assertIn("Update release notes", body)
+
+
+    def test_unclosed_handoff_fences_do_not_consume_generated_sections(self):
+        from reporting import render_pr_body
+
+        pr = {"context": "```sh\necho example", "root_cause": "~~~~text\nexample\n~~~"}
+        run = {"request": "Update release notes", "criteria": [], "history": [
+            {"type": "handoff", "phase": "document", "details": {"pr": pr}}
+        ]}
+        body = render_pr_body(run, ["notes.md"])
+        self.assertIn("echo example\n```\n\n## Root cause analysis", body)
+        self.assertIn("example\n~~~\n~~~~\n\n## Solution", body)
+        self.assertIn("## Verification evidence", body)
 
 
 @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
