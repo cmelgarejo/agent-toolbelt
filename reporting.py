@@ -130,7 +130,7 @@ def render_pr_body(run, changed_paths):
 
     def public_text(value):
         for pattern in patterns:
-            value = pattern.sub(".", value)
+            value = pattern.sub("[local checkout path omitted]", value)
         return value
 
     change_type = " ".join(public_text(pr.get("type", "Unspecified")).split())
@@ -142,7 +142,8 @@ def render_pr_body(run, changed_paths):
         ("Changes", pr.get("changes") or document.get("markdown")),
         ("How to reproduce on the base branch", pr.get("reproduction") or "No reproduction steps were recorded."),
         ("How to test this PR", pr.get("verification") or
-         "Check out the PR branch and run the commands listed under Verification evidence."),
+         "Check out the PR branch and follow the project's test instructions. "
+         "Verification evidence lists the check results from this run."),
         ("Risks, rollout, and rollback", pr.get("rollout") or "No rollout or rollback details were recorded."),
     ]
     for title, text in sections:
@@ -162,12 +163,16 @@ def render_pr_body(run, changed_paths):
     lines.extend(("", "## Verification evidence", ""))
     for name, check in checks.items():
         outcome = "pass" if check["passed"] else "failed"
-        command = public_text(check["command"])
+        command = check["command"]
         result = f"- **{name}**: {outcome}, exit {check['exit_code']}."
-        if "\n" in command:
+        # Rewriting paths in shell code can change what the command does.
+        if any(pattern.search(command) for pattern in patterns):
+            lines.append(f"{result} The recorded command uses a local checkout path. "
+                         "See the local run report for the original command.")
+        elif "\n" in command:
             fence = "`" * max(3, fence_length(command))
             lines.extend((result, "", f"  {fence}sh",
-                          *(f"  {line}" for line in command.splitlines()), f"  {fence}", ""))
+                          *(f"  {line}" for line in command.split("\n")), f"  {fence}", ""))
         else:
             lines.append(f"{result} {code_span(command)}")
     if not checks:

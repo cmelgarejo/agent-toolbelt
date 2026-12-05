@@ -123,17 +123,16 @@ elif phase in ("review", "verify"):
     result["verdict"] = "repair" if mode == "review-reject" else "pass"
 elif phase == "document":
     result["markdown"] = "# Changed answer"
-    if mode == "detailed-pr":
-        result["pr"] = {
-            "type": "Hotfix",
-            "context": "The baseline answer is stale.",
-            "root_cause": "The fixture starts with an outdated answer.",
-            "solution": "Replace the outdated fixture value.",
-            "changes": "Changed answer.",
-            "reproduction": "On the base branch, read answer and observe the old value.",
-            "verification": "Run the recorded check on the PR branch and expect ready.",
-            "rollout": "Revert the commit to restore the previous answer.",
-        }
+    result["pr"] = {
+        "type": "Hotfix",
+        "context": "The baseline answer is stale.",
+        "root_cause": "The fixture starts with an outdated answer.",
+        "solution": "Replace the outdated fixture value.",
+        "changes": "Changed answer.",
+        "reproduction": "On the base branch, read answer and observe the old value.",
+        "verification": "Run the recorded check on the PR branch and expect ready.",
+        "rollout": "Revert the commit to restore the previous answer.",
+    }
 result["summary"] = f"{name} handled {phase}"
 answer = json.dumps(result)
 if name == "agy":
@@ -557,7 +556,6 @@ else:
 
     def test_preview_and_publish_verified_worktree_once(self):
         self.prepare_automated_run()
-        self.mode.write_text("detailed-pr")
 
         def git(repo, *args):
             return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
@@ -697,7 +695,7 @@ class PRDescriptionTest(unittest.TestCase):
 
         run = {
             "history": [{"type": "checked", "check": "test", "passed": True,
-                         "exit_code": 0, "command": "python /tmp/app-tools/check.py /tmp/app/test.py"}],
+                         "exit_code": 0, "command": "python /tmp/app-tools/check.py"}],
             "request": "Update release notes", "criteria": [], "repo": "/tmp/app",
         }
         body = render_pr_body(run, ["notes\n\nrelease.md", " notes.txt ", "docs/tmp/app/test.py"])
@@ -705,9 +703,24 @@ class PRDescriptionTest(unittest.TestCase):
         self.assertIn("- `  notes.txt  `", body.splitlines())
         self.assertIn("- `docs/tmp/app/test.py`", body.splitlines())
         self.assertIn("## Changes\n\n### Changed files", body)
-        self.assertIn("python /tmp/app-tools/check.py ./test.py", body)
+        self.assertIn("python /tmp/app-tools/check.py", body)
         self.assertIn("Update release notes", body)
 
+
+    def test_recorded_shell_command_is_never_published_with_paths_rewritten(self):
+        from reporting import render_pr_body
+
+        command = "cd /tmp/app/subdir && python /tmp/app/check.py"
+        run = {"repo": "/tmp/app", "request": "Update tests", "criteria": [], "history": [
+            {"type": "checked", "check": "test", "passed": True, "exit_code": 0, "command": command},
+            {"type": "handoff", "phase": "document", "details": {"pr": {"verification": command}}}
+        ]}
+        body = render_pr_body(run, [])
+        self.assertIn("**test**: pass, exit 0.", body)
+        self.assertIn("See the local run report for the original command.", body)
+        self.assertIn("[local checkout path omitted]/subdir", body)
+        self.assertNotIn("/tmp/app", body)
+        self.assertNotIn("cd ./subdir", body)
 
     def test_unclosed_handoff_fences_do_not_consume_generated_sections(self):
         from reporting import render_pr_body

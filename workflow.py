@@ -820,7 +820,8 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
                   "Flag unknown causes and unverified reproduction explicitly. For features and other "
                   "non-defect changes, explain the motivation and prior behavior, and use RCA only "
                   "where applicable. Include setup, expected results, deployment or rollback where "
-                  "relevant. Omit private paths, credentials and raw logs from the PR sections.")
+                  "relevant. Write test steps from the repository root and preserve any working "
+                  "directory changes they require. Omit private paths, credentials and raw logs.")
             example["pr"] = {name: description for name, (description, _) in PR_FIELDS.items()}
         print("Return a JSON file:", json.dumps(example))
         return 0
