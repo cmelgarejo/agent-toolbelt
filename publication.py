@@ -96,11 +96,12 @@ def draft_diff(repo, base):
     return diff
 
 
-def pr_body(run, repo, base):
-    tracked = git(repo, "diff", "--name-only", "--no-renames", "-z", base, "--").split("\0")
-    untracked = git(repo, "ls-files", "-z", "--others", "--exclude-standard").split("\0")
-    paths = sorted(set(tracked + untracked) - {""})
-    return render_pr_body(run, paths)
+def pr_body(run, repo, base, commit=None):
+    revisions = (base, commit) if commit else (base,)
+    paths = git(repo, "diff", "--name-only", "--no-renames", "-z", *revisions, "--").split("\0")
+    if commit is None:
+        paths.extend(git(repo, "ls-files", "-z", "--others", "--exclude-standard").split("\0"))
+    return render_pr_body(run, sorted(set(paths) - {""}))
 
 
 def existing_pr(repo, target, branch, base, commit):
@@ -158,7 +159,7 @@ def run_pr(run, args, home, snapshot, record_commit, record_pr):
         git(repo, "push", "--", "origin", f"{commit}:refs/heads/{branch}")
         with TemporaryDirectory(prefix="atb-pr-") as directory:
             body = Path(directory) / "body.md"
-            body.write_text(pr_body(run, repo, base_revision) + "\n", encoding="utf-8")
+            body.write_text(pr_body(run, repo, base_revision, commit) + "\n", encoding="utf-8")
             try:
                 url = gh(repo, "pr", "create", "--draft", "--repo", target, "--base", args.base,
                          "--head", branch, "--title", title, "--body-file", str(body))

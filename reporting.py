@@ -137,7 +137,10 @@ def render_pr_body(run, changed_paths):
         if text:
             lines.extend(("", f"## {title}", "", text))
         if title == "Changes" and changed_paths:
-            lines.extend(("", "### Changed files", "", *(f"- {code_span(path)}" for path in changed_paths)))
+            lines.extend(("", "### Changed files", ""))
+            for path in changed_paths:
+                escaped = path.replace("\\", r"\\").replace("\r", r"\r").replace("\n", r"\n")
+                lines.append(f"- {code_span(escaped)}")
 
     if run["criteria"]:
         lines.extend(("", "## Acceptance criteria", "", *(f"- {item}" for item in run["criteria"])))

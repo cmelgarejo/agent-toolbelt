@@ -134,8 +134,6 @@ elif phase == "document":
             "verification": "Run the recorded check on the PR branch and expect ready.",
             "rollout": "Revert the commit to restore the previous answer.",
         }
-    else:
-        result.pop("pr", None)
 result["summary"] = f"{name} handled {phase}"
 answer = json.dumps(result)
 if name == "agy":
@@ -673,6 +671,29 @@ else:
         self.assertEqual(publications[0]["commit"], revision)
         published = [e for e in self.events() if e["type"] == "pr_published"]
         self.assertEqual([e["url"] for e in published], ["https://github.com/owner/sandbox/pull/1"])
+
+
+class PRDescriptionTest(unittest.TestCase):
+    def test_new_document_handoff_requires_complete_pr_sections(self):
+        from reporting import PR_FIELDS
+        from workflow import handoff_details
+
+        handoff = {"schema_version": 1, "markdown": "Documented change"}
+        for pr in ({}, {"type": "Hotfix"}):
+            with self.subTest(pr=pr), self.assertRaisesRegex(ValueError, "requires all PR fields"):
+                handoff_details({**handoff, "pr": pr}, "document")
+        with self.assertRaisesRegex(ValueError, "requires all PR fields"):
+            handoff_details(handoff, "document")
+        sections = {field: "Fixture section" for field in PR_FIELDS}
+        self.assertEqual(handoff_details({**handoff, "pr": sections}, "document")["pr"], sections)
+
+    def test_legacy_description_renders_multiline_path_on_one_line(self):
+        from reporting import render_pr_body
+
+        run = {"history": [], "request": "Update release notes", "criteria": []}
+        body = render_pr_body(run, ["notes\n\nrelease.md"])
+        self.assertIn(r"- `notes\n\nrelease.md`", body.splitlines())
+        self.assertIn("Update release notes", body)
 
 
 @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")

@@ -275,7 +275,7 @@ def project_harnesses(repo, args, recipe):
 def handoff_details(result, phase):
     fields = HANDOFF_FIELDS[phase]
     if "schema_version" not in result:
-        if ((fields.keys() | {"pr"}) - {"verdict"}) & result.keys():
+        if phase == "document" or ((fields.keys() | {"pr"}) - {"verdict"}) & result.keys():
             raise ValueError("Structured handoffs require schema_version 1")
         return {}
     version = result["schema_version"]
@@ -300,10 +300,10 @@ def handoff_details(result, phase):
         if not valid:
             raise ValueError(f"Invalid {phase} handoff field: {name}")
         details[name] = value
-    if phase == "document" and "pr" in result:
-        pr = result["pr"]
-        if not isinstance(pr, dict) or not pr.keys() <= PR_FIELDS.keys():
-            raise ValueError("Invalid document handoff field: pr")
+    if phase == "document":
+        pr = result.get("pr")
+        if not isinstance(pr, dict) or pr.keys() != PR_FIELDS.keys():
+            raise ValueError("Document handoff requires all PR fields: " + ", ".join(PR_FIELDS))
         for name, value in pr.items():
             if not isinstance(value, str) or not value.strip() or len(value) > PR_FIELDS[name][1]:
                 raise ValueError(f"Invalid document handoff field: pr.{name}")
