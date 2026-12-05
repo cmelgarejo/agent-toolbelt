@@ -24,70 +24,50 @@ class FeatureTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "dependency cycle"):
                 load_feature(manifest)
 
-    def test_merges_independent_and_leaves_dependent_waiting_for_verified_base(self):
+    def test_reports_independent_prs_and_waits_for_reviewed_dependency(self):
         heads = {1: "1" * 40, 2: "2" * 40, 3: "3" * 40}
-        commits = {1: "a" * 40, 2: "b" * 40, 3: "c" * 40}
         tasks = [
             ("api", {"pr": 1, "head": heads[1]}),
             ("docs", {"pr": 2, "head": heads[2]}),
             ("ui", {"pr": 3, "head": heads[3], "depends_on": ["api"]}),
         ]
-        merge_calls = []
+        api_merged = False
+        compare_status = "diverged"
+        api_merge = "a" * 40
 
         def github(repo, *args):
             if args[0] == "api":
-                self.assertIn(f"{commits[1]}...{heads[3]}", args[1])
+                self.assertIn(f"{api_merge}...{heads[3]}", args[1])
                 return compare_status
+            self.assertEqual(args[:2], ("pr", "view"))
             pr = int(args[2])
-            if args[1] == "merge":
-                self.assertEqual(args[-2:], ("--match-head-commit", heads[pr]))
-                merge_calls.append(pr)
-                return ""
+            merged = pr == 1 and api_merged
             return json.dumps({
                 "baseRefName": "main", "headRefOid": heads[pr],
                 "isCrossRepository": False, "mergeStateStatus": "CLEAN",
-                "state": "MERGED" if pr in merge_calls else "OPEN",
-                "mergeCommit": {"oid": commits[pr]} if pr in merge_calls else None,
-            })
-
-        compare_status = "diverged"
-        with patch("feature.gh", side_effect=github), contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks, "squash"),
-                             {"api": commits[1], "docs": commits[2]})
-            self.assertIn("reviewed head lacks prerequisite merges", output.getvalue())
-            self.assertEqual(merge_calls, [1, 2])
-            compare_status = "ahead"
-            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks, "squash"),
-                             {"api": commits[1], "docs": commits[2], "ui": commits[3]})
-            self.assertEqual(merge_calls, [1, 2, 3])
-
-    def test_unconfirmed_merge_blocks_dependents_but_allows_independent_prs(self):
-        tasks = [
-            ("api", {"pr": 1, "head": "1" * 40}),
-            ("ui", {"pr": 2, "head": "2" * 40, "depends_on": ["api"]}),
-            ("docs", {"pr": 3, "head": "3" * 40}),
-        ]
-        merge_calls = []
-
-        def github(repo, *args):
-            pr = int(args[2])
-            if args[1] == "merge":
-                merge_calls.append(pr)
-                return ""
-            merged = pr == 3 and pr in merge_calls
-            return json.dumps({
-                "baseRefName": "main", "headRefOid": str(pr) * 40,
-                "isCrossRepository": False, "mergeStateStatus": "CLEAN",
                 "state": "MERGED" if merged else "OPEN",
-                "mergeCommit": {"oid": "a" * 40} if merged else None,
+                "mergeCommit": {"oid": api_merge} if merged else None,
             })
 
         with patch("feature.gh", side_effect=github), contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks, "squash"),
-                             {"docs": "a" * 40})
-        self.assertEqual(merge_calls, [1, 3])
-        self.assertIn("PR #1 merge awaiting confirmation", output.getvalue())
-        self.assertIn("ui: waiting for api", output.getvalue())
+            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks), {})
+            self.assertIn("docs: PR #2 ready to merge in GitHub", output.getvalue())
+            self.assertIn("ui: waiting for api", output.getvalue())
+            api_merged = True
+            self.assertEqual(coordinate(Path("."), "owner/repo", "main", tasks), {"api": api_merge})
+            self.assertIn("reviewed head lacks prerequisite merges", output.getvalue())
+            compare_status = "ahead"
+            coordinate(Path("."), "owner/repo", "main", tasks)
+            self.assertIn("ui: PR #3 ready to merge in GitHub", output.getvalue())
+
+    def test_fetch_uses_the_advertised_sha_and_reports_target_movement(self):
+        revision = "a" * 40
+        with patch("feature.target_tip", side_effect=[revision, "b" * 40]), \
+                patch("feature.git", side_effect=ValueError("commit unavailable")) as git_call:
+            with self.assertRaisesRegex(ValueError, "Target changed before the integration check"):
+                check_integration(Path("."), "main", "true", {})
+        git_call.assert_called_once_with(Path("."), "fetch", "--no-tags", "--no-write-fetch-head",
+                                         "origin", revision)
 
     def test_rejects_head_change_before_merging_any_pr(self):
         tasks = [("api", {"pr": 1, "head": "1" * 40}),
@@ -96,7 +76,7 @@ class FeatureTest(unittest.TestCase):
                              "isCrossRepository": False}) for head in ("1" * 40, "3" * 40)]
         with patch("feature.gh", side_effect=views) as github:
             with self.assertRaisesRegex(ValueError, "head changed"):
-                coordinate(Path("."), "owner/repo", "main", tasks, "squash")
+                coordinate(Path("."), "owner/repo", "main", tasks)
         self.assertEqual(github.call_count, 2)
 
     def test_integration_checks_remote_tree_without_touching_local_changes(self):

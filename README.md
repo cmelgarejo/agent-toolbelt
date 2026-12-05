@@ -161,7 +161,7 @@ registered. After review, record its PR number and full reviewed head SHA
 
 ```sh
 atb feature status feature.json
-atb feature integrate feature.json --merge squash
+atb feature integrate feature.json
 ```
 
 The manifest records the dependency plan. GitHub supplies current PR state,
@@ -171,14 +171,16 @@ Operate from a checkout with a GitHub `origin` and an authenticated `gh`.
 Register PRs from the same repository and target branch. Mark ATB drafts ready
 for review in GitHub and satisfy repository review and branch rules.
 
-`integrate --merge squash` authorizes merges for eligible PRs, pinned to
-their reviewed heads. Choose `merge` or `rebase` if your repository uses
-that method. With the merge option omitted, integrate observes externally
-completed merges and verifies the result. An eligible PR must be open and
-clean in GitHub, and its reviewed head must include its prerequisite merge
-commits. If a head changes, review it before updating the manifest. Rerun
-after resolving conflicts, checks, or branch rules. Use the PR page to
-follow any merge awaiting confirmation.
+Use the PR page to confirm the reviewed head and target branch before
+merging. ATB coordinates the merge order and observes completed merges.
+GitHub's merge API can pin the PR head, while the base branch can still
+change between an eligibility check and the merge request. The feature
+commands leave the merge action to the operator in GitHub.
+
+An eligible PR must be open and clean in GitHub, and its reviewed head
+must include its prerequisite merge commits. If a head changes, review it
+before updating the manifest. Rerun after resolving conflicts or when a
+pending merge is confirmed.
 
 After every planned PR is merged, ATB checks that the target contains all
 merge commits and runs the manifest's check in a temporary detached

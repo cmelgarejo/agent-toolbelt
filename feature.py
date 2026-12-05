@@ -71,7 +71,7 @@ def record_merge(view, name, task, merged):
     print(f"{name}: merged PR #{task['pr']} at {commit}", flush=True)
 
 
-def coordinate(repo, target, base, tasks, method):
+def coordinate(repo, target, base, tasks):
     views = {name: view_pr(repo, target, base, task) for name, task in tasks if "pr" in task}
     merged = {}
     for name, task in tasks:
@@ -99,16 +99,7 @@ def coordinate(repo, target, base, tasks, method):
         if view["state"] != "OPEN" or view["mergeStateStatus"] != "CLEAN":
             print(f"{name}: PR #{task['pr']} waiting ({view['state']}, {view['mergeStateStatus']})", flush=True)
             continue
-        if method is None:
-            print(f"{name}: PR #{task['pr']} ready to merge", flush=True)
-            continue
-        gh(repo, "pr", "merge", str(task["pr"]), "--repo", target,
-           f"--{method}", "--match-head-commit", task["head"])
-        updated = view_pr(repo, target, base, task)
-        if updated["state"] == "OPEN":
-            print(f"{name}: PR #{task['pr']} merge awaiting confirmation", flush=True)
-            continue
-        record_merge(updated, name, task, merged)
+        print(f"{name}: PR #{task['pr']} ready to merge in GitHub", flush=True)
     return merged
 
 
@@ -122,7 +113,12 @@ def target_tip(repo, base):
 
 def check_integration(repo, base, check, merged):
     revision = target_tip(repo, base)
-    git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "origin", f"refs/heads/{base}")
+    try:
+        git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "origin", revision)
+    except ValueError:
+        if target_tip(repo, base) != revision:
+            raise ValueError("Target changed before the integration check; rerun against the current tip") from None
+        raise
     for commit in merged.values():
         if git(repo, "merge-base", commit, revision) != commit:
             raise ValueError(f"Target {revision} does not contain merge {commit}")
@@ -149,16 +145,12 @@ def run_feature(argv):
     parser.add_argument("action", choices=("status", "integrate"))
     parser.add_argument("manifest", type=Path, help="JSON feature plan")
     parser.add_argument("--repo", type=Path, default=Path.cwd())
-    parser.add_argument("--merge", choices=("squash", "merge", "rebase"),
-                        help="Authorize merging eligible PRs during integration")
     args = parser.parse_args(argv)
-    if args.merge and args.action != "integrate":
-        parser.error("--merge requires integrate")
     try:
         base, check, tasks = load_feature(args.manifest)
         git(args.repo, "check-ref-format", f"refs/heads/{base}")
         target = github_repo(git(args.repo, "remote", "get-url", "origin"))
-        merged = coordinate(args.repo, target, base, tasks, args.merge)
+        merged = coordinate(args.repo, target, base, tasks)
         if args.action == "status":
             return 0
         if len(merged) != len(tasks):
