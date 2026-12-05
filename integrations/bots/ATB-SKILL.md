@@ -95,17 +95,20 @@ of the acceptance test as pending.
    show implementation, a separate check with exit code 0, review
    (labeled self-review if applicable), and documentation.
 4. Run `"$helper" ready "$fixture" "$baseline"`. This verifies exact bytes and that
-   `answer.txt` is the sole working tree change, with no staged, extra,
-   or ignored files. Check the bot's own tool log for its separate test.
+   `answer.txt` is the sole working tree change and retains its initial
+   permissions, with no staged, extra, or ignored files. Check the bot's own tool log for its separate test.
 5. In the same thread, start a new task with a fresh fixture. Ask for the
    same design and change without mentioning HIL. Confirm the bot completes
    the phases without approval turns and `"$helper" ready "$fixture" "$baseline"` passes.
 6. Use another fresh fixture and thread with HIL on. After approving the
    plan and receiving the design, change a material requirement, for example
    require `ready\n\n` and a check for those exact bytes. Confirm the bot
-   issues a new plan version and that an approval referring to the old
-   version leaves it waiting. Check `"$helper" before "$fixture" "$baseline"` at each
-   pause. Approve the new plan, then the revised design in another turn.
+   issues a new plan version. While it awaits that plan, send an explicit
+   approval for the superseded **plan** version and confirm it keeps waiting.
+   Approve the current plan, then try the superseded **design** approval
+   while it awaits the revised design. Confirm that it still waits, then
+   approve the current design in a separate turn. Run
+   `"$helper" before "$fixture" "$baseline"` at each pause.
    Check the bot's new command and run
    `"$helper" ready-two-newlines "$fixture" "$baseline"` to verify the revised bytes
    and that `answer.txt` is the sole working tree change.

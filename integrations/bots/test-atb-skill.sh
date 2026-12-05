@@ -19,6 +19,7 @@ if [[ $# -eq 1 && $1 == init ]]; then
   fixture=$(cd -- "$fixture" && pwd -P)
   fixture_git -C "$fixture" init -q --template=
   printf 'before\n' > "$fixture/answer.txt"
+  chmod 0644 "$fixture/answer.txt"
   fixture_git -C "$fixture" -c core.autocrlf=false -c core.safecrlf=false add -f -- answer.txt
   fixture_git -C "$fixture" -c user.name='ATB Test' -c user.email='atb-test@example.invalid' \
     -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm 'Initialize bot skill fixture'
@@ -52,6 +53,11 @@ for entry in ./*; do
   esac
 done
 
+if [[ ! -f answer.txt || -L answer.txt || -z $(find answer.txt -prune -perm 0644 -print) ]]; then
+  printf 'Expected answer.txt to be a regular file with mode 0644.\n' >&2
+  exit 1
+fi
+
 expected_status=''
 if [[ $expected != before ]]; then
   expected_status=' M answer.txt'
@@ -66,7 +72,6 @@ expected_bytes() {
 index_entry=$(fixture_git ls-files -v -- answer.txt)
 status=$(fixture_git -c core.autocrlf=false -c core.safecrlf=false -c core.filemode=true status --porcelain=v1 --untracked-files=all --ignored)
 if [[ $index_entry != "H answer.txt" || $status != "$expected_status" ]] ||
-   [[ ! -f answer.txt || -L answer.txt || -x answer.txt ]] ||
    ! expected_bytes | cmp -s - answer.txt; then
   printf 'Expected %s and fixture status [%s]. Observed status [%s].\n' \
     "$expected" "$expected_status" "$status" >&2
