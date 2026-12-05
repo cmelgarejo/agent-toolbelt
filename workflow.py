@@ -20,7 +20,7 @@ from terminal_ui import run_tui
 from publication import run_pr
 from pr_review import run_pr_review
 from office_watch import watch_office
-from pixtuoid_watch import watch_pixtuoid
+from workflow_watch import watch_snapshot
 from harness_metrics import pi_answer, token_counts
 from run_worktree import isolated_checkout
 from recipes import AGENT_PHASES, COMMAND_PHASES, QUALITY_CHECKS, RECIPES, resolve_recipe
@@ -104,6 +104,8 @@ def run(render):
                              help="Agent Virtual Office origin (default: %(default)s)")
     destination.add_argument("--pixtuoid", type=Path, metavar="DIR",
                              help="Write local status snapshots for Pixtuoid")
+    destination.add_argument("--pixel-agents", type=Path, metavar="DIR",
+                             help="Write local status snapshots for Pixel Agents")
     watch.add_argument("--once", action="store_true", help="Send the saved status once and exit")
     listing = commands.add_parser("runs", help="List runs for a checkout")
     terminal = commands.add_parser("tui", help="Browse saved runs in the terminal")
@@ -153,7 +155,8 @@ def run(render):
     home = Path(os.environ.get("TOOLBELT_HOME", "~/.local/state/agent-toolbelt")).expanduser().resolve()
     try:
         if args.action == "watch":
-            return (watch_pixtuoid if args.pixtuoid is not None else watch_office)(home, args)
+            directory = args.pixtuoid if args.pixtuoid is not None else args.pixel_agents
+            return watch_office(home, args) if directory is None else watch_snapshot(home, args, directory)
         if args.action == "pr-review":
             return run_pr_review(args, home, launch_harness)
         if args.action == "tui":

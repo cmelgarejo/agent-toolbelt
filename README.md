@@ -87,6 +87,14 @@ atb watch "$RUN" --pixtuoid "$PIXTUOID_TEST/runs"
 
 Use `--once` to display a saved run. The sprite shows the current phase, blockage and recovery, and the recorded independent test result.
 
+### Watch a run in Pixel Agents
+
+The [Pixel Agents adapter](integrations/pixel-agents/README.md) displays each Toolbelt run as a character in the standalone office. After starting the patched server, point the watcher at its snapshot directory:
+
+```sh
+atb watch "$RUN" --pixel-agents "$PIXEL_ROOT/runs"
+```
+
 ### Find runs and publish a draft PR
 
 ```sh

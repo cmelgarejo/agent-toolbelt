@@ -1,0 +1,529 @@
+diff --git a/core/asyncapi.yaml b/core/asyncapi.yaml
+index ff1247118819fe68852da11996c660df1726aa66..64636bc5df11066ec450d907ce9f728bbd1469ca 100644
+--- a/core/asyncapi.yaml
++++ b/core/asyncapi.yaml
+@@ -86,6 +86,7 @@ components:
+         - $ref: '#/components/schemas/ExistingAgents'
+         # Agent status / tool activity
+         - $ref: '#/components/schemas/AgentStatus'
++        - $ref: '#/components/schemas/WorkflowStatus'
+         - $ref: '#/components/schemas/AgentToolStart'
+         - $ref: '#/components/schemas/AgentToolDone'
+         - $ref: '#/components/schemas/AgentToolsClear'
+@@ -297,6 +298,25 @@ components:
+             idle waiting on the user (drives the "Waiting for input" label);
+             absent/false means the agent finished its turn ("Done").
+
++    WorkflowStatus:
++      description: Status of a locally observed Toolbelt workflow.
++      type: object
++      additionalProperties: false
++      required: [type, id, label, state]
++      properties:
++        type:
++          const: workflowStatus
++        id:
++          type: integer
++        label:
++          type: string
++        state:
++          $ref: '#/components/schemas/WorkflowState'
++
++    WorkflowState:
++      type: string
++      enum: [pending, running, blocked, completed]
++
+     AgentActivityStatus:
+       description: Activity state of an agent.
+       type: string
+diff --git a/core/src/messages.ts b/core/src/messages.ts
+index 2fd177f12327c03ae5bdbc4beb83360121c5f703..81e281ed9977ca1ad871b780a887be8b56965d55 100644
+--- a/core/src/messages.ts
++++ b/core/src/messages.ts
+@@ -14,6 +14,7 @@ export type ServerMessage =
+   | AgentSelected
+   | ExistingAgents
+   | AgentStatus
++  | WorkflowStatus
+   | AgentToolStart
+   | AgentToolDone
+   | AgentToolsClear
+@@ -140,6 +141,15 @@ export interface AgentStatus {
+
+ export type AgentActivityStatus = 'active' | 'waiting';
+
++export interface WorkflowStatus {
++  type: 'workflowStatus';
++  id: number;
++  label: string;
++  state: WorkflowState;
++}
++
++export type WorkflowState = 'pending' | 'running' | 'blocked' | 'completed';
++
+ export interface AgentToolStart {
+   type: 'agentToolStart';
+   id: number;
+diff --git a/server/__tests__/toolbeltRuns.test.ts b/server/__tests__/toolbeltRuns.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3fdcff0d1765b19349a97de9bae4261d2d949fc3
+--- /dev/null
++++ b/server/__tests__/toolbeltRuns.test.ts
+@@ -0,0 +1,94 @@
++import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
++import * as os from 'node:os';
++import * as path from 'node:path';
++
++import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++
++import { resendAgentActivity } from '../src/agentActivityResend.js';
++import { toPersistedAgent } from '../src/agentPersistence.js';
++import { AgentStateStore } from '../src/agentStateStore.js';
++import { ToolbeltRuns } from '../src/toolbeltRuns.js';
++
++const RUN = '0123456789abcdef0123456789abcdef';
++
++describe('Toolbelt workflow snapshots', () => {
++  let directory: string;
++  let store: AgentStateStore;
++  let runs: ToolbeltRuns;
++  let broadcasts: Record<string, unknown>[];
++
++  beforeEach(async () => {
++    directory = await mkdtemp(path.join(os.tmpdir(), 'pixel-atb-'));
++    store = new AgentStateStore();
++    runs = new ToolbeltRuns(directory, store);
++    broadcasts = [];
++    store.on('broadcast', (message) => broadcasts.push(message));
++  });
++
++  afterEach(async () => {
++    store.dispose();
++    await rm(directory, { recursive: true, force: true });
++  });
++
++  async function snapshot(fields: Record<string, unknown> = {}, run = RUN): Promise<void> {
++    await writeFile(
++      path.join(directory, `${run}.json`),
++      JSON.stringify({
++        schema_version: 1,
++        run,
++        phase: 'implement',
++        status: 'running',
++        test: null,
++        draft_pr: false,
++        ...fields,
++      }),
++    );
++    await runs.scan();
++  }
++
++  it('preserves the sprite across blocking, recovery, completion and reconnect', async () => {
++    await snapshot();
++    await runs.scan();
++    expect(broadcasts).toHaveLength(1);
++    expect(broadcasts[0]).toMatchObject({ id: 1, state: 'running' });
++    await snapshot({ status: 'blocked', test: 'fail' });
++    expect(broadcasts.at(-1)).toMatchObject({
++      id: 1,
++      state: 'blocked',
++      label: expect.stringContaining('test:fail'),
++    });
++    await snapshot({ status: 'running' });
++    expect(broadcasts.at(-1)).toMatchObject({ id: 1, state: 'running' });
++    await snapshot({ phase: 'completed', status: 'completed', test: 'pass', draft_pr: true });
++    const reconnect: Record<string, unknown>[] = [];
++    resendAgentActivity((message) => reconnect.push(message), store);
++    expect(reconnect).toEqual([
++      {
++        type: 'workflowStatus',
++        id: 1,
++        label: 'ATB 012345 · completed · test:pass · draft PR',
++        state: 'completed',
++      },
++    ]);
++    expect(store.size).toBe(1);
++    expect(toPersistedAgent(store.get(1)!)).toBeNull();
++    await unlink(path.join(directory, `${RUN}.json`));
++    await runs.scan();
++    expect(store.size).toBe(0);
++  });
++
++  it('keeps the last valid state and isolates simultaneous runs', async () => {
++    await snapshot();
++    await snapshot({ schema_version: 2 });
++    await snapshot({ run: 'incorrect' });
++    await snapshot({ phase: 'anything' });
++    await writeFile(path.join(directory, `${RUN}.json`), 'x'.repeat(1025));
++    await runs.scan();
++    expect(broadcasts).toHaveLength(1);
++    await snapshot({ phase: 'plan' }, 'f'.repeat(32));
++    expect(Array.from(store.values(), (agent) => agent.sessionId)).toEqual([
++      `atb:${RUN}`,
++      `atb:${'f'.repeat(32)}`,
++    ]);
++  });
++});
+diff --git a/server/src/agentActivityResend.ts b/server/src/agentActivityResend.ts
+index f0c6fe190f9d259c6c172cfd7a4198ecc64dfb77..8ea143efa024f4267fc500616d3bbbc29d9bced6 100644
+--- a/server/src/agentActivityResend.ts
++++ b/server/src/agentActivityResend.ts
+@@ -16,6 +16,11 @@ export function resendAgentActivity(
+   store: AgentStateStore,
+ ): void {
+   for (const [id, agent] of store) {
++    if (agent.workflowStatus) {
++      send({ ...agent.workflowStatus });
++      continue;
++    }
++
+     // 1. Team metadata first — webview uses this to route tool messages correctly.
+     // Derived teams (named background spawns) have a name and a lead link but NO
+     // teamName, so gate on any team field.
+diff --git a/server/src/agentPersistence.ts b/server/src/agentPersistence.ts
+index 0dcced81be9762d924ebed02aeea3c6c24ece0bf..0aecfef2b0eb5866dccc868c1eb265f77461e29e 100644
+--- a/server/src/agentPersistence.ts
++++ b/server/src/agentPersistence.ts
+@@ -21,7 +21,7 @@ import type { AgentState } from './types.js';
+  *  Persisting one would resurrect an immortal character whose completion
+  *  signal never comes. */
+ export function toPersistedAgent(agent: AgentState): PersistedAgent | null {
+-  if (agent.spawnToolUseId) return null;
++  if (agent.spawnToolUseId || agent.workflowStatus) return null;
+   return {
+     id: agent.id,
+     sessionId: agent.sessionId,
+diff --git a/server/src/cli.ts b/server/src/cli.ts
+index 2ab60f30b17b856d17c68435337663aab000b7e7..6b94da623b171572d88abfdaa9c7c4cbea3f5d6d 100644
+--- a/server/src/cli.ts
++++ b/server/src/cli.ts
+@@ -50,6 +50,7 @@ import { PtySessionManager } from './terminal/ptySessionManager.js';
+ import { RemotePtySessions, startPtyHostProcess } from './terminal/remotePtySessions.js';
+ import { reattachTerminalAgents } from './terminal/standaloneAgentLauncher.js';
+ import type { TerminalSessions } from './terminal/terminalSessions.js';
++import { watchToolbeltRuns } from './toolbeltRuns.js';
+ import { isLoopbackHost, normalizeHostname } from './wsAuth.js';
+
+ // ── Argument parsing ──────────────────────────────────────────
+@@ -430,6 +431,10 @@ async function main(): Promise<void> {
+       rotateToken: args.rotateToken,
+     });
+     currentConfig = { port: config.port, token: config.token };
++    const toolbeltDir = process.env['PIXEL_AGENTS_ATB_DIR'];
++    const toolbeltWatcher = toolbeltDir
++      ? watchToolbeltRuns(path.resolve(toolbeltDir), store)
++      : undefined;
+     if (args.rotateToken) {
+       console.log(
+         '[Pixel Agents] Server token rotated: URLs carrying the old token no longer grant access. Open the new URL below on each device.',
+@@ -518,6 +523,7 @@ async function main(): Promise<void> {
+       // its agent): exiting now would cancel the SIGKILL escalation and leave
+       // a child that ignores SIGHUP orphaned on a dead server. With the PTY
+       // host: just disconnect; the agents keep running.
++      toolbeltWatcher?.();
+       await ptyManager.shutdown();
+       characterProfilesWatcher.dispose();
+       // With the PTY host, stop, not dispose: the saved list keeps whoever is
+diff --git a/server/src/clientMessageHandler.ts b/server/src/clientMessageHandler.ts
+index d7ae8235ee75de63b1716a4b67f27d69023f5d96..ac9216bc44d527aa30b853954237f7e2065d91bb 100644
+--- a/server/src/clientMessageHandler.ts
++++ b/server/src/clientMessageHandler.ts
+@@ -259,7 +259,7 @@ export function handleClientMessage(
+       // an agentClosed broadcast.
+       const id = msg.id as number;
+       const agent = store.get(id);
+-      if (agent && runtime) {
++      if (agent && runtime && !agent.workflowStatus) {
+         // dispose() is a no-op for agents with no terminal, so this is safe for
+         // both shapes. The PTY's onExit handler does the store cleanup for
+         // PTY-backed agents; do it here too so external agents (and a PTY that
+diff --git a/server/src/fileWatcher.ts b/server/src/fileWatcher.ts
+index 4f409487b7593ee8f3ec5ce29cf7627f4a39a11f..6c7ffde691a4998beb568169ebec3928a171065f 100644
+--- a/server/src/fileWatcher.ts
++++ b/server/src/fileWatcher.ts
+@@ -1515,7 +1515,7 @@ export function startStaleExternalAgentCheck(
+     const toRemove: number[] = [];
+
+     for (const [id, agent] of agents) {
+-      if (!agent.isExternal) continue;
++      if (!agent.isExternal || agent.workflowStatus) continue;
+
+       // Only despawn if the JSONL file has been deleted from disk.
+       // Inactive external agents stay alive so they can resume when
+diff --git a/server/src/toolbeltRuns.ts b/server/src/toolbeltRuns.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ffc85aa3db6e3e2c2c389ae5d5438dee29b2922
+--- /dev/null
++++ b/server/src/toolbeltRuns.ts
+@@ -0,0 +1,153 @@
++import { constants } from 'node:fs';
++import { open, readdir } from 'node:fs/promises';
++import * as path from 'node:path';
++
++import { z } from 'zod';
++
++import type { WorkflowStatus } from '../../core/src/messages.js';
++import { createAgentState } from './agentState.js';
++import type { AgentStateStore } from './agentStateStore.js';
++
++const POLL_MS = 500;
++const MAX_SNAPSHOT_BYTES = 1024;
++const RUN_FILE = /^([a-f0-9]{32})\.json$/;
++const snapshotSchema = z.object({
++  schema_version: z.literal(1),
++  run: z.string(),
++  phase: z.enum([
++    'prompt',
++    'explore',
++    'plan',
++    'implement',
++    'test',
++    'quality',
++    'review',
++    'verify',
++    'document',
++    'completed',
++  ]),
++  status: z.enum(['pending', 'running', 'blocked', 'completed']),
++  test: z.enum(['pass', 'fail']).nullable(),
++  draft_pr: z.boolean(),
++});
++
++function statusOf(id: number, run: z.infer<typeof snapshotSchema>): WorkflowStatus {
++  const status = run.status === 'blocked' ? ' · blocked' : '';
++  const test = run.test === null ? '' : ` · test:${run.test}`;
++  const pr = run.draft_pr ? ' · draft PR' : '';
++  return {
++    type: 'workflowStatus',
++    id,
++    state: run.status,
++    label: `ATB ${run.run.slice(0, 6)} · ${run.phase}${status}${test}${pr}`,
++  };
++}
++
++async function readSnapshot(file: string, runId: string) {
++  try {
++    const handle = await open(
++      file,
++      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
++    );
++    try {
++      const metadata = await handle.stat();
++      if (!metadata.isFile() || metadata.size > MAX_SNAPSHOT_BYTES) return;
++      const bytes = Buffer.alloc(MAX_SNAPSHOT_BYTES + 1);
++      const { bytesRead } = await handle.read(bytes);
++      if (bytesRead > MAX_SNAPSHOT_BYTES) return;
++      const snapshot = snapshotSchema.safeParse(JSON.parse(bytes.toString('utf8', 0, bytesRead)));
++      if (
++        snapshot.success &&
++        snapshot.data.run === runId &&
++        (snapshot.data.phase === 'completed') === (snapshot.data.status === 'completed')
++      ) {
++        return snapshot.data;
++      }
++    } finally {
++      await handle.close();
++    }
++  } catch {
++    // An unreadable or partially written file can't replace the last good state.
++  }
++}
++
++export class ToolbeltRuns {
++  private readonly agents = new Map<string, number>();
++
++  constructor(
++    private readonly directory: string,
++    private readonly store: AgentStateStore,
++  ) {}
++
++  async scan(): Promise<void> {
++    const files = await readdir(this.directory, { withFileTypes: true }).catch(
++      (error: NodeJS.ErrnoException) => {
++        if (error.code === 'ENOENT') return [];
++        throw error;
++      },
++    );
++    const seen = new Set<string>();
++    for (const file of files) {
++      const run = RUN_FILE.exec(file.name)?.[1];
++      if (!run || !file.isFile()) continue;
++      seen.add(run);
++      const snapshot = await readSnapshot(path.join(this.directory, file.name), run);
++      if (!snapshot) continue;
++      const currentId = this.agents.get(run);
++      const existing = currentId === undefined ? undefined : this.store.get(currentId);
++      const id = existing?.id ?? this.store.nextAgentId.current++;
++      const workflow = statusOf(id, snapshot);
++      if (existing) {
++        if (
++          existing.workflowStatus?.label === workflow.label &&
++          existing.workflowStatus.state === workflow.state
++        )
++          continue;
++        existing.workflowStatus = workflow;
++      } else {
++        this.agents.set(run, id);
++        this.store.set(
++          id,
++          createAgentState({
++            id,
++            sessionId: `atb:${run}`,
++            projectDir: '',
++            jsonlFile: '',
++            isExternal: true,
++            workflowStatus: workflow,
++          }),
++        );
++      }
++      this.store.broadcast({ ...workflow });
++    }
++    for (const [run, id] of this.agents) {
++      if (seen.has(run)) continue;
++      this.agents.delete(run);
++      this.store.delete(id);
++    }
++  }
++}
++
++export function watchToolbeltRuns(directory: string, store: AgentStateStore): () => void {
++  const runs = new ToolbeltRuns(directory, store);
++  let timer: ReturnType<typeof setTimeout>;
++  let stopped = false;
++  let lastError: string | undefined;
++  async function poll(): Promise<void> {
++    try {
++      await runs.scan();
++      lastError = undefined;
++    } catch (error) {
++      const message = String(error);
++      if (message !== lastError) console.warn(`[Pixel Agents] Toolbelt snapshots: ${message}`);
++      lastError = message;
++    } finally {
++      if (!stopped) timer = setTimeout(() => void poll(), POLL_MS);
++    }
++  }
++  void poll();
++  return () => {
++    stopped = true;
++    clearTimeout(timer);
++  };
++}
+diff --git a/server/src/types.ts b/server/src/types.ts
+index bb1d249b427af6ebfa061d5deeeb3b2efe82b2a7..8b3001da59f75b3314e0091adea880ccbf78aa9e 100644
+--- a/server/src/types.ts
++++ b/server/src/types.ts
+@@ -1,10 +1,12 @@
+ import type * as vscode from 'vscode';
+
++import type { WorkflowStatus } from '../../core/src/messages.js';
+ import type { BackgroundSpawns } from './backgroundSpawns.js';
+
+ export interface AgentState {
+   id: number;
+   sessionId: string;
++  workflowStatus?: WorkflowStatus;
+   /** Terminal reference — undefined for extension panel sessions */
+   terminalRef?: vscode.Terminal;
+   /** Whether this agent was detected from an external source (VS Code extension panel, etc.) */
+diff --git a/webview-ui/src/hooks/useExtensionMessages.ts b/webview-ui/src/hooks/useExtensionMessages.ts
+index 649025df90edef84d24c40556cee2ea007e15ccf..9ff64a19e8d8beaf6f5450b46ff8684677207cee 100644
+--- a/webview-ui/src/hooks/useExtensionMessages.ts
++++ b/webview-ui/src/hooks/useExtensionMessages.ts
+@@ -1,6 +1,6 @@
+ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+-import type { Directory, HooksConsentRequest } from '../../../core/src/messages.js';
++import type { Directory, HooksConsentRequest, WorkflowStatus } from '../../../core/src/messages.js';
+ import { handleCastMessage } from '../characters/castMessages.js';
+ import { castStore } from '../characters/castStore.js';
+ import { startOfficeSync } from '../characters/officeSprites.js';
+@@ -620,6 +620,13 @@ export function useExtensionMessages(
+       } else if (msg.type === 'agentSelected') {
+         const id = msg.id as number;
+         setSelectedAgent(id);
++      } else if (msg.type === 'workflowStatus') {
++        const workflow = msg as unknown as WorkflowStatus;
++        const character = os.characters.get(workflow.id);
++        if (character) {
++          character.workflowStatus = workflow;
++          os.setAgentActive(workflow.id, workflow.state === 'running');
++        }
+       } else if (msg.type === 'agentStatus') {
+         const id = msg.id as number;
+         const status = msg.status as string;
+diff --git a/webview-ui/src/office/components/ToolOverlay.tsx b/webview-ui/src/office/components/ToolOverlay.tsx
+index df2bc5c460e38597bb9f1503e1d992e0d5723091..219634913c90112ebe2c2c31e1a2291b451833f4 100644
+--- a/webview-ui/src/office/components/ToolOverlay.tsx
++++ b/webview-ui/src/office/components/ToolOverlay.tsx
+@@ -197,7 +197,7 @@ export function ToolOverlay({
+
+         // Only show the label for hovered or selected agents (unless
+         // always-show is on) — the bubble renders regardless.
+-        if (!alwaysShowOverlay && !isSelected && !isHovered) {
++        if (!ch.workflowStatus && !alwaysShowOverlay && !isSelected && !isHovered) {
+           return bubbleNode && <Fragment key={id}>{bubbleNode}</Fragment>;
+         }
+
+@@ -238,7 +238,9 @@ export function ToolOverlay({
+         const hasWaitingBubble = ch.bubbleType === 'waiting';
+         const subHasPermission = isSub && ch.bubbleType === 'permission';
+         let activityText: string;
+-        if (hasWaitingBubble && ch.waitingAwaitingInput) {
++        if (ch.workflowStatus) {
++          activityText = ch.workflowStatus.label;
++        } else if (hasWaitingBubble && ch.waitingAwaitingInput) {
+           // Idle, waiting on the user -> dedicated label. A finished turn (Stop)
+           // shows only the checkmark and falls through to the normal idle text.
+           activityText = WAITING_INPUT_ACTIVITY_TEXT;
+@@ -272,9 +274,9 @@ export function ToolOverlay({
+         const hasWaiting = ch.bubbleType === 'waiting';
+
+         let dotColor: string | null = null;
+-        if (hasPermission || hasWaiting) {
++        if (ch.workflowStatus?.state === 'blocked' || hasPermission || hasWaiting) {
+           dotColor = 'var(--color-status-permission)';
+-        } else if (isActive && hasActiveTools) {
++        } else if (isActive && (hasActiveTools || ch.workflowStatus)) {
+           dotColor = 'var(--color-status-active)';
+         }
+
+@@ -328,9 +330,9 @@ export function ToolOverlay({
+                     </span>
+                   )}
+                   <span
+-                    className="overflow-hidden text-ellipsis block leading-none"
++                    className={`block leading-none ${ch.workflowStatus ? 'whitespace-normal break-words' : 'overflow-hidden text-ellipsis'}`}
+                     style={{
+-                      fontSize: isSub ? '20px' : '22px',
++                      fontSize: ch.workflowStatus ? '18px' : isSub ? '20px' : '22px',
+                       fontStyle: isSub ? 'italic' : undefined,
+                     }}
+                   >
+@@ -342,7 +344,7 @@ export function ToolOverlay({
+                     </span>
+                   )}
+                 </div>
+-                {isSelected && !isSub && (
++                {isSelected && !isSub && !ch.workflowStatus && (
+                   <Button
+                     variant="ghost"
+                     size="icon"
+diff --git a/webview-ui/src/office/types.ts b/webview-ui/src/office/types.ts
+index 00f3f3dc8735bb2ffae0b78c37b4b89aa17f4bc2..139d1cbc28119040c4a1e3b80655367d5f3d8e1b 100644
+--- a/webview-ui/src/office/types.ts
++++ b/webview-ui/src/office/types.ts
+@@ -1,3 +1,5 @@
++import type { WorkflowStatus } from '../../../core/src/messages.js';
++
+ export {
+   DEFAULT_COLS,
+   DEFAULT_ROWS,
+@@ -176,6 +178,7 @@ export interface Blinker {
+ }
+
+ export interface Character extends Blinker {
++  workflowStatus?: WorkflowStatus;
+   id: number;
+   state: CharacterState;
+   dir: Direction;
