@@ -108,7 +108,7 @@ def existing_pr(repo, target, branch, base, commit):
     return None
 
 
-def run_pr(run, args, home, snapshot, record_commit):
+def run_pr(run, args, home, snapshot, record_commit, record_pr):
     if not args.publish:
         repo, branch, base_revision, _ = verified_checkout(run, snapshot)
         print(f"# Draft PR preview\n\nBase branch: `{args.base}`\nHead branch: `{branch}`\n")
@@ -134,6 +134,7 @@ def run_pr(run, args, home, snapshot, record_commit):
         url = existing_pr(repo, target, branch, args.base, commit)
         if url:
             record_commit(commit, target, branch)
+            record_pr(url)
             print(url)
             return 0
 
@@ -158,5 +159,6 @@ def run_pr(run, args, home, snapshot, record_commit):
                 url = existing_pr(repo, target, branch, args.base, commit)
                 if not url:
                     raise
+        record_pr(url)
         print(url)
     return 0

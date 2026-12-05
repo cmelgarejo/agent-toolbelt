@@ -63,6 +63,30 @@ Run `atb tui` in an interactive terminal with Python curses support. It opens th
 
 The browser reads saved state. Use `atb resume` to continue a run or `atb pr` to prepare its changes for publication.
 
+### Watch a run in Agent Virtual Office
+
+Start [Agent Virtual Office](https://github.com/KbWen/agent-virtual-office#quick-start) locally. In a second terminal, use the run's `TOOLBELT_HOME` and ID:
+
+```sh
+atb watch "$RUN" --office http://localhost:5174
+```
+
+The office shows the current phase and recorded agent states. An interrupted attempt appears blocked until you resume the run. QA shows the independent test result, and a successful `atb pr --publish` adds a draft PR marker. The watcher sends the full saved status so previous phases remain visible after a milestone.
+
+Use `--once` to send the saved status of an existing run and exit. Use one watcher per office instance. If the office requires a write token, set `OFFICE_API_TOKEN` in the watcher's environment. The bridge sends run IDs, phase names, statuses, and fixed milestone labels. Prompts, diffs, and logs stay in Toolbelt.
+
+Run `watch` alongside `sdlc` or `resume` in a separate terminal. The watcher continues after the SDLC completes so it can see later PR publication. Stop it with Ctrl-C. If the office goes offline, the watcher retries while the SDLC continues separately.
+
+### Watch a run in Pixtuoid
+
+Use the [Pixtuoid adapter](integrations/pixtuoid/README.md) to give each Toolbelt run its own sprite alongside native coding-agent sessions. After building and starting the adapter, point a watcher at the same local directory:
+
+```sh
+atb watch "$RUN" --pixtuoid "$PIXTUOID_TEST/runs"
+```
+
+Use `--once` to display a saved run. The sprite shows the current phase, blockage and recovery, and the recorded independent test result.
+
 ### Find runs and publish a draft PR
 
 ```sh

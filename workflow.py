@@ -19,6 +19,8 @@ from reporting import render_report
 from terminal_ui import run_tui
 from publication import run_pr
 from pr_review import run_pr_review
+from office_watch import watch_office
+from pixtuoid_watch import watch_pixtuoid
 from harness_metrics import pi_answer, token_counts
 from run_worktree import isolated_checkout
 from recipes import AGENT_PHASES, COMMAND_PHASES, QUALITY_CHECKS, RECIPES, resolve_recipe
@@ -95,6 +97,14 @@ def run(render):
     reviewer.add_argument("--repo", type=Path, default=Path.cwd(), help="Checkout with the GitHub origin")
     reviewer.add_argument("--harness", choices=HARNESSES, help="Reviewer harness")
     reviewer.add_argument("--criterion", action="append", default=[], help="Review criterion (repeatable)")
+    watch = commands.add_parser("watch", help="Send run status to a visualizer")
+    watch.add_argument("id")
+    destination = watch.add_mutually_exclusive_group()
+    destination.add_argument("--office", default="http://localhost:5174",
+                             help="Agent Virtual Office origin (default: %(default)s)")
+    destination.add_argument("--pixtuoid", type=Path, metavar="DIR",
+                             help="Write local status snapshots for Pixtuoid")
+    watch.add_argument("--once", action="store_true", help="Send the saved status once and exit")
     listing = commands.add_parser("runs", help="List runs for a checkout")
     terminal = commands.add_parser("tui", help="Browse saved runs in the terminal")
     for command in (listing, terminal):
@@ -142,6 +152,8 @@ def run(render):
         parser.error("--repairs cannot be negative")
     home = Path(os.environ.get("TOOLBELT_HOME", "~/.local/state/agent-toolbelt")).expanduser().resolve()
     try:
+        if args.action == "watch":
+            return (watch_pixtuoid if args.pixtuoid is not None else watch_office)(home, args)
         if args.action == "pr-review":
             return run_pr_review(args, home, launch_harness)
         if args.action == "tui":
@@ -580,6 +592,15 @@ def record_publication(db, task, commit, target, branch):
             event(db, task, "publication_commit", **publication)
 
 
+def record_published_pr(db, task, url):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute("""SELECT data FROM events
+                             WHERE task=? AND kind='pr_published'""", (task,))
+        if not any(json.loads(row[0])["url"] == url for row in rows):
+            event(db, task, "pr_published", url=url)
+
+
 def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None):
     if args.action == "start":
         repo = args.repo.resolve(strict=True)
@@ -607,7 +628,8 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
     recipe = history[0].get("recipe")
     if args.action == "pr":
         return run_pr(run_status(row, history), args, home, snapshot,
-                      lambda commit, target, branch: record_publication(db, task, commit, target, branch))
+                      lambda commit, target, branch: record_publication(db, task, commit, target, branch),
+                      lambda url: record_published_pr(db, task, url))
     if args.action == "report":
         print(render_report(run_status(row, history)))
         return 0
