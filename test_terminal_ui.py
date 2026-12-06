@@ -21,14 +21,15 @@ class TerminalUITest(unittest.TestCase):
         class Curses:
             error = RuntimeError
             A_BOLD, A_DIM, A_REVERSE = 1, 2, 4
-            KEY_UP, KEY_DOWN, KEY_PPAGE, KEY_NPAGE, KEY_ENTER = 259, 258, 339, 338, 343
+            KEY_UP, KEY_DOWN, KEY_PPAGE, KEY_NPAGE, KEY_ENTER, KEY_LEFT, KEY_RIGHT = 259, 258, 339, 338, 343, 260, 261
 
             @staticmethod
             def curs_set(_):
                 pass
 
         class Screen:
-            keys = [10, ord("r"), ord("f"), 338, ord("p"), 27, 27, ord("q")]
+            keys = [10, ord("r"), 10, 338, 339, 261, 260, 27, 338, 27, 27, 10,
+                    ord("p"), 338, 339, 27, ord("q")]
 
             def __init__(self):
                 self.lines = []
@@ -54,28 +55,93 @@ class TerminalUITest(unittest.TestCase):
         screen = Screen()
         run = {"id": "run-a", "phase": "implement", "workflow": "sdlc", "request": "Fix it"}
         seen_cursors = []
-        all_events = [{"id": i, "type": "attempt_started" if i == 1 else "checked",
-                       "timestamp": f"t{i}", "invocation": "exec", "attempt": "run-a/1/implement",
-                       "phase": "implement", "role": "Developer", "harness": "pi",
-                       "work_id": "run-a/implement", "parent_id": None} for i in range(1, 7)]
+        all_events = [
+            {"id": 1, "type": "attempt_started", "timestamp": "t1", "invocation": "exec-a",
+             "attempt": "run-a/1/implement", "phase": "implement", "role": "Developer", "harness": "pi",
+             "work_id": "run-a/implement", "parent_id": None},
+            {"id": 2, "type": "attempt_finished", "timestamp": "t2", "invocation": "exec-a",
+             "attempt": "run-a/1/implement", "phase": "implement", "role": "Developer", "harness": "pi",
+             "work_id": "run-a/implement", "parent_id": None, "outcome": "accepted",
+             "duration_ms": 42, "tokens": 99, "turns": 1},
+            {"id": 3, "type": "attempt_started", "timestamp": "t3", "invocation": "exec-b",
+             "attempt": "run-a/1/implement", "phase": "implement", "role": "Developer", "harness": "codex",
+             "work_id": "run-a/implement", "parent_id": None},
+        ]
         events = all_events[:1]
 
         def load_events(task, cursor):
             self.assertEqual(task, "run-a")
             seen_cursors.append(cursor)
             if cursor:
-                events.extend(all_events[1:])
+                events.extend(event for event in all_events if event["id"] > cursor)
             return [item for item in events if item["id"] > cursor]
 
         reports = []
-        browse(Curses, screen, lambda: [run], lambda task: reports.append(task) or "# Report", "repo", load_events)
-        self.assertEqual(seen_cursors, [0, 1])
+        report_body = "# Report\n" + "\n".join(f"report line {i}" for i in range(1, 13))
+        browse(Curses, screen, lambda: [run], lambda task: reports.append(task) or report_body, "repo", load_events)
+        self.assertEqual(seen_cursors, [0, 1, 3, 3])
         self.assertEqual(reports, ["run-a"])
         output = "\n".join(screen.lines)
         self.assertIn("Developer", output)
         self.assertIn("liveness unknown", output)
         self.assertIn("Recent activity", output)
-        self.assertIn("#6", output)
+        self.assertIn("execution_id: exec-a", output)
+        self.assertIn("execution_id: exec-b", output)
+        self.assertIn("attempt_id: run-a/1/implement", output)
+        self.assertIn("started event: 1 · t1", output)
+        self.assertIn("finished event: 2 · t2", output)
+        self.assertIn("reported metrics: {'duration_ms': 42, 'tokens': 99, 'turns': 1}", output)
+        self.assertIn("#3 t3 attempt_started implement", output)
+        self.assertIn("report line 5", output)
+
+    def test_small_terminal_draws_safe_prompt_and_filtered_empty_selection_is_inert(self):
+        class Curses:
+            error = RuntimeError
+            A_BOLD, A_DIM, A_REVERSE = 1, 2, 4
+            KEY_UP, KEY_DOWN, KEY_PPAGE, KEY_NPAGE, KEY_ENTER, KEY_LEFT, KEY_RIGHT = 259, 258, 339, 338, 343, 260, 261
+
+            @staticmethod
+            def curs_set(_):
+                pass
+
+        class Screen:
+            def __init__(self, size, keys):
+                self.size, self.keys, self.lines = size, list(keys), []
+
+            def keypad(self, _): pass
+            def getmaxyx(self): return self.size
+            def erase(self): pass
+            def addstr(self, y, x, line, style=0): self.lines.append(line)
+            def refresh(self): pass
+            def getch(self): return self.keys.pop(0)
+
+        tiny = Screen((3, 12), [10, 261, ord("q")])
+        browse(Curses, tiny, lambda: [], lambda _: "", "repo")
+        self.assertTrue(tiny.lines)
+
+        first = {"id": "run-a", "phase": "implement", "workflow": "sdlc", "request": "one"}
+        second = {"id": "run-b", "phase": "implement", "workflow": "sdlc", "request": "two"}
+        rows = [first]
+        load_count = 0
+
+        def load_runs():
+            nonlocal load_count
+            load_count += 1
+            if load_count > 1:
+                rows[:] = [second]
+            return list(rows)
+
+        def load_events(run_id, cursor):
+            if run_id == "run-a":
+                return [{"id": 1, "type": "attempt_started", "timestamp": "t", "phase": "implement",
+                         "invocation": "e", "role": "Developer", "harness": "pi"}]
+            return []
+
+        reports = []
+        screen = Screen((24, 80), [ord("f"), ord("r"), 10, ord("p"), ord("q")])
+
+        browse(Curses, screen, load_runs, lambda task: reports.append(task) or "report", "repo", load_events)
+        self.assertEqual(reports, [])
 
     def test_noninteractive_terminal_gets_a_cli_fallback(self):
         with tempfile.TemporaryDirectory() as directory:

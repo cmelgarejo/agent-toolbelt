@@ -40,28 +40,35 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None):
     selected, first, scroll = 0, 0, 0
     report = None
     detail = False
-    events, cursor = [], 0
+    events = []
     event_cache = {}
+    event_cursors = {}
     role_filter = None
     selected_run = None
+    execution_detail = False
+    selected_execution = 0
 
     def sync(run_id):
-        nonlocal cursor
         if load_events:
+            cursor = event_cursors.get(run_id, 0)
             added = load_events(run_id, cursor)
-            events.extend(added)
-            event_cache[run_id] = list(events)
+            cached = event_cache.setdefault(run_id, [])
+            cached.extend(added)
             if added:
-                cursor = max(cursor, max(event["id"] for event in added))
+                event_cursors[run_id] = max(cursor, max(event["id"] for event in added))
+            else:
+                event_cursors.setdefault(run_id, cursor)
+        return event_cache.get(run_id, [])
 
     def all_events(run_id):
-        if run_id not in event_cache and load_events:
-            event_cache[run_id] = load_events(run_id, 0)
-        return event_cache.get(run_id, [])
+        if run_id not in event_cache:
+            return sync(run_id)
+        return event_cache[run_id]
 
     while True:
         height, width = screen.getmaxyx()
         page = max(1, height - 5)
+        visible = []
         screen.erase()
 
         def draw(y, content, style=0):
@@ -84,6 +91,29 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None):
                 draw(index, line, curses.A_BOLD if line.startswith("#") else 0)
             draw(height - 2, f"Lines {scroll + 1}–{min(scroll + page, len(lines))} of {len(lines)}", curses.A_DIM)
             draw(height - 1, "↑/↓ Scroll  ·  Esc Back  ·  r Refresh  ·  q Quit")
+        elif detail and execution_detail and rows:
+            run_id = selected_run
+            executions = [item for item in project_agents(events, run_id)["executions"]
+                          if not role_filter or item["role"] == role_filter]
+            if executions:
+                selected_execution = min(selected_execution, len(executions) - 1)
+                item = executions[selected_execution]
+                draw(0, "Toolbelt / Execution", curses.A_BOLD)
+                draw(1, f"{run_id} · {item['role'] or 'Unknown role'} / {item['harness'] or 'unknown harness'}",
+                     curses.A_DIM)
+                fields = [f"execution_id: {item['execution_id']}", f"attempt_id: {item['attempt_id']}",
+                          f"work_id: {item['work_id']}", f"parent_id: {item['parent_id'] or 'unknown'}",
+                          f"status: {item['status']} · liveness: {item['liveness']}",
+                          f"started event: {item['started_event_id']} · {item['started_at']}",
+                          f"finished event: {item['finished_event_id']} · {item['finished_at']}",
+                          f"reported metrics: {item['metrics']}"]
+                lines = [part for field in fields for part in wrap_terminal(terminal_text(field), width - 1)]
+                scroll = min(scroll, max(0, len(lines) - page))
+                for index, line in enumerate(lines[scroll:scroll + page], 2):
+                    draw(index, line)
+                draw(height - 1, "↑/↓ Scroll  ·  ←/→ Execution  ·  Esc Activity  ·  q Quit")
+            else:
+                draw(0, "No execution metadata available · Esc Activity")
         elif detail and rows:
             run_id = selected_run
             projection = project_agents(events, run_id)
@@ -100,7 +130,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None):
             scroll = min(scroll, max(0, len(detail_rows) - page))
             for index, line in enumerate(detail_rows[scroll:scroll + page], 2):
                 draw(index, line, curses.A_BOLD if line == "Recent activity" else 0)
-            draw(height - 1, "↑/↓ Scroll  ·  p Report  ·  f Role filter  ·  r Refresh  ·  Esc Back  ·  q Quit")
+            draw(height - 1, "↑/↓ Scroll  ·  Enter Execution  ·  p Report  ·  f Role filter  ·  r Refresh  ·  Esc Back  ·  q Quit")
         else:
             draw(0, "Toolbelt / Runs", curses.A_BOLD)
             draw(1, scope + (f"  ·  role: {role_filter}" if role_filter else ""), curses.A_DIM)
@@ -117,6 +147,8 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None):
                             min(selected, max(0, len(visible) - 1)))
             if visible:
                 selected_run = visible[selected]["id"]
+            else:
+                selected_run = None
             if visible:
                 first = min(first, selected)
                 first = max(first, selected - page + 1)
@@ -136,20 +168,28 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None):
         if key == 27:
             if report is not None:
                 report = None
+            elif execution_detail:
+                execution_detail = False
+                scroll = 0
             elif detail:
                 detail = False
         elif key == ord("r"):
             previous = selected_run
-            event_cache.clear()
             rows = load_runs()
+            run_ids = {row["id"] for row in rows}
+            for run_id in set(event_cache) - run_ids:
+                event_cache.pop(run_id, None)
+                event_cursors.pop(run_id, None)
+            for row in rows:
+                sync(row["id"])
             match = next((i for i, row in enumerate(rows) if row["id"] == previous), None)
             selected = match if match is not None else min(selected, max(0, len(rows) - 1))
             selected_run = rows[selected]["id"] if rows else None
             if detail and rows and selected_run == previous:
-                sync(previous)
+                events = sync(previous)
             elif detail:
                 detail = False
-                events, cursor = [], 0
+                events = []
             if report is not None:
                 report = load_report(previous) if match is not None else None
         elif key == ord("f"):
@@ -162,13 +202,25 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None):
                                 if item["role"]})
             options = [None, *roles]
             role_filter = options[(options.index(role_filter) + 1) % len(options)] if role_filter in options else None
-        elif key == ord("p") and rows and report is None:
+        elif key == ord("p") and rows and selected_run and report is None:
             report = load_report(selected_run)
             scroll = 0
-        elif key in (10, 13, curses.KEY_ENTER) and rows and not detail and report is None:
+        elif key in (10, 13, curses.KEY_ENTER) and visible and selected_run and not detail and report is None:
             selected_run = visible[selected]["id"]
-            detail, events, cursor, scroll = True, [], 0, 0
-            sync(selected_run)
+            detail, scroll = True, 0
+            events = sync(selected_run)
+        elif key in (10, 13, curses.KEY_ENTER) and detail and not execution_detail:
+            executions = [item for item in project_agents(events, selected_run)["executions"]
+                          if not role_filter or item["role"] == role_filter]
+            if executions and scroll < len(executions):
+                selected_execution = scroll
+                execution_detail, scroll = True, 0
+        elif execution_detail and key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+            executions = [item for item in project_agents(events, selected_run)["executions"]
+                          if not role_filter or item["role"] == role_filter]
+            selected_execution = max(0, min(selected_execution + (1 if key == curses.KEY_RIGHT else -1),
+                                            len(executions) - 1))
+            scroll = 0
         else:
             step = {curses.KEY_UP: -1, ord("k"): -1, curses.KEY_DOWN: 1, ord("j"): 1,
                     curses.KEY_PPAGE: -page, curses.KEY_NPAGE: page}.get(key, 0)
