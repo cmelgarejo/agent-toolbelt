@@ -1,6 +1,6 @@
 ---
 name: atb
-description: Run a software change through Agent Toolbelt's plan, optional design, implementation, test, review, and documentation phases, with optional human approval.
+description: Run a software change or a requested software factory sprint through Agent Toolbelt, with role-based handoffs, acceptance evidence, and optional human approval.
 ---
 
 # Agent Toolbelt development workflow
@@ -11,9 +11,11 @@ Agent Toolbelt CLI, extra harness, or MCP server.
 ## Orchestrate the SDLC
 
 Own the task from intake through verified completion. Run Plan → optional
-Design → Implement → Test → Review → Document. Use the host's delegation
-tools when available and useful. Name each delegate by role in its assignment
-and record the role and agent identity in its handoff.
+Design → Implement → Test → Review → Document for a single change. Use
+the software factory workflow below when the user requests a factory or
+sprint. Use the host's delegation tools when available and useful. Name
+each delegate by role in its assignment and record the role and agent
+identity in its handoff.
 
 | Role | Assignment |
 | --- | --- |
@@ -38,6 +40,89 @@ back to the Developer, and have QA and Reviewer verify the repaired result.
 Keep the user-facing updates, approval decisions, and final completion
 decision with the orchestrator. If the host has no delegation tools, perform
 the same responsibilities yourself and identify self-review.
+
+## Run a software factory
+
+The orchestrator owns the backlog and phase transitions. Identify the
+authorized workspace, available delegates, tools, and access limits at intake.
+Enable task HIL, roadmap approval, and release approval only when the user
+explicitly requests the respective gates. Use the existing plan and design
+pauses when task HIL is on. Record and check the current proposal version at
+each requested gate.
+
+### Define the product once
+
+1. **Analyst.** Interview the user about the problem, users, constraints, and
+   how they will accept the product. Ask about unresolved requirements.
+   Record confirmed requirements and open questions in a versioned brief.
+   Resolve questions that affect the next sprint before scheduling it.
+2. **Planner.** Use the brief or the existing project's agreed requirements
+   to propose the stack, sprint goals, and dependencies. Record the plan
+   version. When roadmap approval is required, end the turn after
+   presenting the plan and wait for explicit approval of that version.
+   With the roadmap gate satisfied or disabled, dispatch the first ready
+   sprint. A pilot can start with one supplied brief and one sprint.
+
+### Run each sprint
+
+1. **Product Owner.** Turn the sprint into stories with versioned acceptance
+   criteria. Give each criterion a stable ID and state its preconditions,
+   action, and observable outcome in Given / When / Then form.
+2. **Specification Reviewer.** Before design, check the proposed criteria
+   against the brief for ambiguity, contradictions, missing cases, and
+   security or access requirements. Use a different delegate from the
+   Product Owner when available. Record accept or return with reasons.
+   Send defects back to the Product Owner and review the revised version
+   before unblocking design. Label self-review when applicable.
+3. **Designer.** Produce one design for the reviewed specification. Include
+   the screens and navigation for UI work, the technical approach and data
+   behavior, and stable selectors where the browser checks need them.
+4. **Developer and QA.** The Developer owns the product change and unit
+   tests. QA owns the acceptance suite and writes a runnable case for
+   each criterion against the reviewed specification and design. Use
+   separate delegates for Developer, QA, and Code Reviewer when the host
+   supports them. Use the operator's authorized access settings to
+   restrict Developer writes to product code and unit tests.
+   Protect the reviewed specification and QA suite with a host permission
+   boundary in addition to any worktree isolation. Record the observed
+   enforcement and mark write isolation pending if the host cannot enforce
+   it. If a protected artifact changes unexpectedly, stop affected work
+   and have its owner reconcile it before rerunning verification.
+   Identify any self-review and mark independent review pending when no
+   separate reviewer is available.
+5. **QA.** Run the acceptance cases independently against the exact
+   submitted code revision. Use a clean Git commit or a reproducible
+   snapshot. Use browser automation for UI behavior when available.
+   Record the result actually observed. If a required tool, test, or
+   reproducible revision is unavailable, mark that criterion pending.
+6. **Code Reviewer.** Inspect the same revision, its design fidelity,
+   security, maintainability, and QA evidence. Return a reproducible defect
+   to the Developer. After a repair, QA reruns the same suite and the
+   reviewer checks the repaired revision. If a criterion changes, repeat
+   specification review and update the affected design and tests before
+   accepting it.
+7. **Documenter and orchestrator.** Record the accepted revision, test
+   evidence, and technical, user, or installation notes as applicable.
+   Complete the sprint once all required criteria pass on that revision
+   and review accepts it. Include independent review and write isolation
+   among the gates when the task requires them. Keep the sprint pending
+   while any required gate is outstanding. Commit or publish only when
+   authorized, then dispatch the next sprint whose prerequisites are satisfied.
+
+For each acceptance case, record the criterion ID, specification version,
+suite revision, code revision, observed result and supporting evidence.
+Use pass, fail, or pending. Include the command or browser steps and the
+exit code when available. Preserve earlier failed attempts. Evidence for
+a superseded revision stays in the record as history. Report the sprint
+result and the status of independent verification and write isolation.
+
+Save the active sprint, pending work, approval versions, and next phase in
+the handoff. On reentry, verify the saved state against the workspace and
+check outstanding delegates before dispatching further work.
+Record elapsed time, tokens, and cost when the host reports them.
+For an authorized release, check required workspace permissions, approvals,
+the full suite, security scans, and accessibility checks as agreed in the
+release plan. Record their results against the release revision.
 
 ## Coordinate a feature across PRs
 
