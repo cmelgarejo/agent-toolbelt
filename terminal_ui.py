@@ -180,19 +180,23 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None):
             for run_id in set(event_cache) - run_ids:
                 event_cache.pop(run_id, None)
                 event_cursors.pop(run_id, None)
-            for row in rows:
-                sync(row["id"])
+            if role_filter and not detail:
+                for row in rows:
+                    sync(row["id"])
+            elif previous in run_ids:
+                sync(previous)
             match = next((i for i, row in enumerate(rows) if row["id"] == previous), None)
             selected = match if match is not None else min(selected, max(0, len(rows) - 1))
             selected_run = rows[selected]["id"] if rows else None
             if detail and rows and selected_run == previous:
-                events = sync(previous)
+                events = event_cache.get(previous, [])
             elif detail:
                 detail = False
+                execution_detail = False
                 events = []
             if report is not None:
                 report = load_report(previous) if match is not None else None
-        elif key == ord("f"):
+        elif key == ord("f") and report is None:
             if detail and rows:
                 roles = sorted({item["role"] for item in project_agents(events, selected_run)["executions"]
                                 if item["role"]})
@@ -209,13 +213,13 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None):
             selected_run = visible[selected]["id"]
             detail, scroll = True, 0
             events = sync(selected_run)
-        elif key in (10, 13, curses.KEY_ENTER) and detail and not execution_detail:
+        elif key in (10, 13, curses.KEY_ENTER) and detail and not execution_detail and report is None:
             executions = [item for item in project_agents(events, selected_run)["executions"]
                           if not role_filter or item["role"] == role_filter]
             if executions and scroll < len(executions):
                 selected_execution = scroll
                 execution_detail, scroll = True, 0
-        elif execution_detail and key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+        elif execution_detail and key in (curses.KEY_LEFT, curses.KEY_RIGHT) and report is None:
             executions = [item for item in project_agents(events, selected_run)["executions"]
                           if not role_filter or item["role"] == role_filter]
             selected_execution = max(0, min(selected_execution + (1 if key == curses.KEY_RIGHT else -1),
