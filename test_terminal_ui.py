@@ -28,7 +28,7 @@ class TerminalUITest(unittest.TestCase):
                 pass
 
         class Screen:
-            keys = [10, ord("r"), ord("f"), ord("p"), 27, ord("q")]
+            keys = [10, ord("r"), ord("f"), 338, ord("p"), 27, 27, ord("q")]
 
             def __init__(self):
                 self.lines = []
@@ -37,7 +37,7 @@ class TerminalUITest(unittest.TestCase):
                 pass
 
             def getmaxyx(self):
-                return (24, 100)
+                return (9, 100)
 
             def erase(self):
                 pass
@@ -54,13 +54,17 @@ class TerminalUITest(unittest.TestCase):
         screen = Screen()
         run = {"id": "run-a", "phase": "implement", "workflow": "sdlc", "request": "Fix it"}
         seen_cursors = []
-        events = [{"id": 1, "type": "attempt_started", "timestamp": "t1", "invocation": "exec",
-                   "attempt": "run-a/1/implement", "phase": "implement", "role": "Developer",
-                   "harness": "pi", "work_id": "run-a/implement", "parent_id": None}]
+        all_events = [{"id": i, "type": "attempt_started" if i == 1 else "checked",
+                       "timestamp": f"t{i}", "invocation": "exec", "attempt": "run-a/1/implement",
+                       "phase": "implement", "role": "Developer", "harness": "pi",
+                       "work_id": "run-a/implement", "parent_id": None} for i in range(1, 7)]
+        events = all_events[:1]
 
         def load_events(task, cursor):
             self.assertEqual(task, "run-a")
             seen_cursors.append(cursor)
+            if cursor:
+                events.extend(all_events[1:])
             return [item for item in events if item["id"] > cursor]
 
         reports = []
@@ -71,6 +75,7 @@ class TerminalUITest(unittest.TestCase):
         self.assertIn("Developer", output)
         self.assertIn("liveness unknown", output)
         self.assertIn("Recent activity", output)
+        self.assertIn("#6", output)
 
     def test_noninteractive_terminal_gets_a_cli_fallback(self):
         with tempfile.TemporaryDirectory() as directory:

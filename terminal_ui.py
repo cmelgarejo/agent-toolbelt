@@ -140,6 +140,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None):
                 detail = False
         elif key == ord("r"):
             previous = selected_run
+            event_cache.clear()
             rows = load_runs()
             match = next((i for i, row in enumerate(rows) if row["id"] == previous), None)
             selected = match if match is not None else min(selected, max(0, len(rows) - 1))
