@@ -16,6 +16,7 @@ from pathlib import Path
 
 from diagnostics import compact_diagnostic, run_doctor
 from agent_events import ROLE_BY_PHASE, project_agents
+from factory_runtime import add_cli as add_factory_cli, dispatch_factory, ensure_factory_schema
 from reporting import PR_FIELDS, render_report
 from terminal_ui import run_tui
 from publication import run_pr
@@ -148,6 +149,7 @@ def run(render):
         recipe.add_argument("--repairs", type=int, default=1, help="Automatic repairs per invocation")
         for phase in HANDOFF_FIELDS:
             recipe.add_argument(f"--{phase}", choices=HARNESSES)
+    add_factory_cli(commands)
     args = parser.parse_args()
     if args.action == "workflow" and args.list:
         try:
@@ -196,6 +198,10 @@ def run(render):
                 CREATE INDEX IF NOT EXISTS task_events ON events(task,id);
                 CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, task TEXT, body TEXT);
             """)
+            ensure_factory_schema(db)
+            if args.action == "factory":
+                return dispatch_factory(db, args, home, create_recipe_run, run_history,
+                                        snapshot, drive, render)
             if args.action == "runs":
                 return list_runs(db, args)
             if args.action == "status":
@@ -520,6 +526,10 @@ def create_recipe_run(db, args, home, resources):
             raise ValueError("--human-review requires a plan or design phase")
     recipe["harnesses"] = {phase: getattr(args, phase) for phase in HANDOFF_FIELDS
                            if getattr(args, phase)}
+    criterion_checks = getattr(args, "criterion_checks", None)
+    if criterion_checks:
+        recipe["criterion_checks"] = criterion_checks
+        recipe["commands"]["test"] = None
     initial = snapshot(repo)
     db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,1)",
                (task, request, json.dumps(criteria), str(repo), json.dumps(initial),
@@ -601,9 +611,11 @@ def recipe_checks(db, row, recipe, token):
     phase, task = row["phase"], row["id"]
     repo = Path(row["repo"])
     names = ("test",) if phase == "test" else QUALITY_CHECKS
+    criterion_checks = recipe.get("criterion_checks", []) if phase == "test" else []
     passed = True
-    for name in names:
-        command = recipe["commands"].get(name)
+    checks = ([ (f"criterion:{item['id']}", item["command"], item["id"]) for item in criterion_checks]
+              if criterion_checks else [(name, recipe["commands"].get(name), None) for name in names])
+    for name, command, criterion_id in checks:
         if command is None:
             continue
         before = snapshot(repo)
@@ -617,6 +629,7 @@ def recipe_checks(db, row, recipe, token):
         passed = passed and check_passed
         log = db.execute("INSERT INTO logs(task,body) VALUES(?,?)", (task, output)).lastrowid
         event(db, task, "checked", attempt=token, phase=phase, check=name, command=command,
+              criterion_id=criterion_id,
               exit_code=result.returncode, before=before, after=after, passed=check_passed,
               output_tail=output[-1500:], log=log, duration_ms=duration, tokens=None)
         if before != after:
