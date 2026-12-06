@@ -46,6 +46,28 @@ class RepoInitTest(unittest.TestCase):
                           "--phase-skill", "implement=ux")
         self.assertIn("No changes", out)
 
+    def test_existing_config_is_preserved_when_update_is_declined(self):
+        path = self.repo / "atb.toml"
+        original = b"# keep\r\n[checks]\r\ntest = 'pytest'\r\n"
+        path.write_bytes(original)
+        output = io.StringIO()
+        with patch("builtins.input", return_value="n") as prompt, contextlib.redirect_stdout(output):
+            self.assertEqual(run_init(["--repo", str(self.repo)]), 0)
+        prompt.assert_called_once()
+        self.assertIn("Found existing", output.getvalue())
+        self.assertIn("left unchanged", output.getvalue())
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_existing_config_can_be_updated_after_confirmation(self):
+        path = self.repo / "atb.toml"
+        path.write_text("[checks]\ntest = 'pytest'\n")
+        answers = iter(["y", "make test", "n", "n"])
+        output = io.StringIO()
+        with patch("builtins.input", side_effect=lambda _prompt: next(answers)), contextlib.redirect_stdout(output):
+            self.assertEqual(run_init(["--repo", str(self.repo)]), 0)
+        self.assertEqual(path.read_text(), "[checks]\ntest = 'pytest'\n")
+        self.assertIn("Cancelled; no files changed.", output.getvalue())
+
     def test_new_project_gets_bundled_skill_catalog(self):
         self.cli("--yes")
         from skill_config import read_config
@@ -84,7 +106,7 @@ class RepoInitTest(unittest.TestCase):
         self.assertIn("Cancelled", output.getvalue())
 
     def test_interactive_explains_remaining_configuration_prompts(self):
-        answers = iter(["", "y"] + [""] * 20)
+        answers = iter(["", "y"] + [""] * 21)
         output = io.StringIO()
         with patch("builtins.input", side_effect=lambda _prompt: next(answers)), contextlib.redirect_stdout(output):
             self.assertEqual(run_init(["--repo", str(self.repo)]), 0)
@@ -141,13 +163,15 @@ class RepoInitTest(unittest.TestCase):
             nonlocal count
             count += 1
             if count == 1:
+                return "y"
+            if count == 2:
                 return "new"
-            if count == 3:
+            if _prompt.startswith("Write this configuration"):
                 target.write_text("[checks]\ntest = 'someone else'\n")
                 return "y"
             return ""
 
-        # Test command, optional customization, and the final diff.
+        # Existing-file confirmation, test command, optional customization, and final diff.
         with patch("builtins.input", side_effect=answer):
             with self.assertRaises(SystemExit) as error:
                 run_init(["--repo", str(self.repo)])

@@ -223,6 +223,11 @@ def run_init(argv=None):
         except tomllib.TOMLDecodeError as error:
             raise ValueError(f"{path}: {error}") from error
         _validate_config(existing, path)
+        if original is not None and not args.yes:
+            print(f"Found existing {path}. It will be preserved unless you choose to update it.")
+            if input("Review and update its settings? [y/N] ").strip().lower() not in ("y", "yes"):
+                print("Existing configuration left unchanged.")
+                return 0
         if args.yes:
             checks, harnesses, skills, phase_skills, disabled = _requested(args)
         else:
