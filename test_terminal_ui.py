@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 
-from terminal_ui import terminal_text, wrap_terminal
+from terminal_ui import browse, terminal_text, wrap_terminal
 
 
 CLI = Path(__file__).with_name("toolbelt.py").resolve()
@@ -16,6 +16,61 @@ class TerminalUITest(unittest.TestCase):
         self.assertEqual(terminal_text("foo\x1b[2J\tbar"), "foo [2J bar")
         self.assertEqual(wrap_terminal("ready 漢字", 8), ["ready 漢", "字"])
         self.assertEqual(wrap_terminal("a\u0301b", 2), ["a\u0301b"])
+
+    def test_detail_uses_incremental_activity_and_report_navigation(self):
+        class Curses:
+            error = RuntimeError
+            A_BOLD, A_DIM, A_REVERSE = 1, 2, 4
+            KEY_UP, KEY_DOWN, KEY_PPAGE, KEY_NPAGE, KEY_ENTER = 259, 258, 339, 338, 343
+
+            @staticmethod
+            def curs_set(_):
+                pass
+
+        class Screen:
+            keys = [10, ord("r"), ord("f"), ord("p"), 27, ord("q")]
+
+            def __init__(self):
+                self.lines = []
+
+            def keypad(self, _):
+                pass
+
+            def getmaxyx(self):
+                return (24, 100)
+
+            def erase(self):
+                pass
+
+            def addstr(self, y, x, line, style=0):
+                self.lines.append(line)
+
+            def refresh(self):
+                pass
+
+            def getch(self):
+                return self.keys.pop(0)
+
+        screen = Screen()
+        run = {"id": "run-a", "phase": "implement", "workflow": "sdlc", "request": "Fix it"}
+        seen_cursors = []
+        events = [{"id": 1, "type": "attempt_started", "timestamp": "t1", "invocation": "exec",
+                   "attempt": "run-a/1/implement", "phase": "implement", "role": "Developer",
+                   "harness": "pi", "work_id": "run-a/implement", "parent_id": None}]
+
+        def load_events(task, cursor):
+            self.assertEqual(task, "run-a")
+            seen_cursors.append(cursor)
+            return [item for item in events if item["id"] > cursor]
+
+        reports = []
+        browse(Curses, screen, lambda: [run], lambda task: reports.append(task) or "# Report", "repo", load_events)
+        self.assertEqual(seen_cursors, [0, 1])
+        self.assertEqual(reports, ["run-a"])
+        output = "\n".join(screen.lines)
+        self.assertIn("Developer", output)
+        self.assertIn("liveness unknown", output)
+        self.assertIn("Recent activity", output)
 
     def test_noninteractive_terminal_gets_a_cli_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -83,7 +138,11 @@ class TerminalUITest(unittest.TestCase):
 
                         wait_for(b"Enter Report")
                         master.write(b"j\r")
+                        wait_for(b"Recent activity")
+                        master.write(b"p")
                         self.assertIn(b"Older test request", wait_for(b"## Acceptance criteria"))
+                        master.write(b"\x1b")
+                        wait_for(b"Recent activity")
                         master.write(b"\x1b")
                         wait_for(b"Enter Report")
                         master.write(b"q")
