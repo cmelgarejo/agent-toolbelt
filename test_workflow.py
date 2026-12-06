@@ -189,6 +189,57 @@ print(answer)
         self.assertEqual(self.automate(), "completed")
         self.assertEqual(self.events(), events)
 
+    def test_status_agents_projects_real_execution_events(self):
+        self.prepare_automated_run()
+        self.automate()
+        projection = json.loads(self.cli("status", self.run_id, "--agents"))
+        self.assertEqual(projection["schema_version"], 1)
+        self.assertEqual([item["role"] for item in projection["executions"]],
+                         ["Researcher", "Developer", "QA"])
+        for item in projection["executions"]:
+            self.assertTrue(item["execution_id"])
+            self.assertEqual(item["parent_id"], None)
+            self.assertEqual(item["status"], "accepted")
+            self.assertEqual(item["work_id"], f"{self.run_id}/{item['phase']}")
+            self.assertTrue(item["attempt_id"].startswith(f"{self.run_id}/"))
+            self.assertIsNotNone(item["started_event_id"])
+            self.assertIsNotNone(item["finished_event_id"])
+            self.assertIsNotNone(item["started_at"])
+            self.assertIsNotNone(item["finished_at"])
+            self.assertIn("duration_ms", item["metrics"])
+        starts = [e for e in self.events() if e["type"] == "attempt_started"]
+        self.assertTrue(all(e["subject_id"] == e["invocation"] for e in starts))
+
+    def test_agent_projection_supports_retries_concurrency_and_legacy(self):
+        from agent_events import project_agents
+
+        history = [
+            {"id": 1, "type": "attempt_started", "invocation": "a", "attempt": "w",
+             "phase": "implement", "role": "builder", "harness": "pi", "parent_id": None},
+            {"id": 2, "type": "attempt_started", "invocation": "b", "attempt": "w",
+             "phase": "implement", "role": "reviewer", "harness": "codex"},
+            {"id": 3, "type": "attempt_finished", "invocation": "a", "outcome": "failed",
+             "duration_ms": 12, "tokens": 20, "turns": None},
+            {"id": 4, "type": "attempt_started", "invocation": "c", "attempt": "w",
+             "phase": "implement", "role": "builder", "harness": "pi"},
+            {"id": 5, "type": "attempt_finished", "invocation": "c", "outcome": "accepted",
+             "duration_ms": 8, "tokens": None, "turns": 1},
+            {"id": 6, "type": "attempt_started", "attempt": "legacy", "phase": "plan"},
+        ]
+        projected = project_agents(history)
+        self.assertEqual(project_agents(history), projected)
+        by_id = {item["execution_id"]: item for item in projected["executions"]}
+        self.assertEqual(by_id["a"]["status"], "failed")
+        self.assertEqual(by_id["c"]["status"], "accepted")
+        self.assertEqual(by_id["b"]["status"], "running")
+        self.assertEqual(by_id["b"]["role"], "reviewer")
+        self.assertEqual(by_id["b"]["harness"], "codex")
+        self.assertIsNone(by_id["b"]["parent_id"])
+        self.assertEqual(by_id["legacy:6"]["status"], "running")
+        self.assertEqual(by_id["legacy:6"]["liveness"], "unknown")
+        self.assertEqual(by_id["a"]["work_id"], by_id["c"]["work_id"])
+        self.assertNotEqual(by_id["a"]["execution_id"], by_id["c"]["execution_id"])
+
     def test_run_resumes_after_failed_handoffs_with_a_different_harness(self):
         self.prepare_automated_run()
         for mode, diagnostic in (("exit", "opencode exited with code 7"),
@@ -221,6 +272,12 @@ print(answer)
                          ["explore", "implement", "verify", "implement", "verify"])
         self.assertEqual([e["next"] for e in events if e["type"] == "verified"],
                          ["implement", "completed"])
+        implementation = [item for item in json.loads(
+            self.cli("status", self.run_id, "--agents"))["executions"]
+                          if item["phase"] == "implement"]
+        self.assertEqual(len(implementation), 2)
+        self.assertEqual(len({item["work_id"] for item in implementation}), 1)
+        self.assertEqual(len({item["execution_id"] for item in implementation}), 2)
 
     def test_project_profile_and_override_after_interrupt(self):
         self.prepare_automated_run()
