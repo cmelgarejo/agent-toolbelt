@@ -18,11 +18,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Build and install package
+      - name: Build the wheel and install it with pipx
+        shell: bash
         run: |
-          python -m pip install --upgrade pip build
+          python -m pip install build pipx
           python -m build --wheel
-          python -c "import glob, subprocess; wheels=glob.glob('dist/*.whl'); assert len(wheels) == 1, wheels; subprocess.run(['python', '-m', 'pip', 'install', wheels[0]], check=True)"
-      - name: Smoke installed command and bundled resources
+          python -m pipx install --python "$(python -c 'import sys; print(sys.executable)')" dist/*.whl
+          python -m pipx environment --value PIPX_BIN_DIR >> "$GITHUB_PATH"
+      - name: Render the installed resources outside the checkout
+        working-directory: ${{ runner.temp }}
         run: |
-          python -c "import subprocess, tempfile; subprocess.run(['atb', '--help'], check=True, stdout=subprocess.DEVNULL); d=tempfile.TemporaryDirectory(); p=subprocess.run(['atb', 'explore', 'packaging smoke'], cwd=d.name, check=True, capture_output=True, text=True); assert 'name: explore' in p.stdout; assert 'Task: packaging smoke' in p.stdout; d.cleanup()"
+          python -c "import subprocess; p = subprocess.run(['atb', 'explore', 'packaging smoke'], check=True, capture_output=True, text=True); assert 'name: explore' in p.stdout; assert 'Task: packaging smoke' in p.stdout"
