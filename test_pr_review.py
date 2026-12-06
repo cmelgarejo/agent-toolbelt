@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -218,7 +219,7 @@ output.write_text(json.dumps({
             run, head = "a" * 32, "b" * 40
             branch = f"atb/{run}"
             metadata = {"head": {"ref": branch, "sha": head, "repo": {"full_name": "owner/project"}}}
-            with sqlite3.connect(root / "runs.db") as db:
+            with closing(sqlite3.connect(root / "runs.db")) as db, db:
                 db.executescript("""
                     CREATE TABLE runs (id TEXT, criteria TEXT);
                     CREATE TABLE events (id INTEGER PRIMARY KEY, task TEXT, kind TEXT, data TEXT);

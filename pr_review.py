@@ -1,5 +1,6 @@
 """Review an immutable GitHub PR diff without checking out its code."""
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -132,7 +133,7 @@ def linked_run(home, target, metadata):
             or not database.is_file()):
         return None, []
     run = match[1]
-    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
         row = db.execute("""
             SELECT runs.criteria, events.data FROM runs JOIN events ON events.task = runs.id
             WHERE runs.id = ? AND events.kind = 'publication_commit'

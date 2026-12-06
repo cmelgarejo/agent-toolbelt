@@ -182,7 +182,7 @@ def run(render):
                     harnesses = ("codex",)
             return run_doctor(repo, tuple(dict.fromkeys(harnesses)))
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with sqlite3.connect(home / "runs.db") as db:
+        with closing(sqlite3.connect(home / "runs.db")) as db, db:
             db.row_factory = sqlite3.Row
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, request TEXT, criteria TEXT,
