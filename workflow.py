@@ -332,6 +332,7 @@ def handoff_details(result, phase, skills=None):
 def handoff_snapshot(row, history, *, for_prompt=False):
     latest = {}
     checks = {}
+    approvals = {}
     inherited = history[0].get("plan")
     if inherited:
         latest["plan"] = {**inherited, "source_run": history[0]["source"]}
@@ -345,8 +346,14 @@ def handoff_snapshot(row, history, *, for_prompt=False):
                 for phase in ("verify", "review", "document"):
                     latest.pop(phase, None)
             latest[entry["phase"]] = entry
+        elif kind == "approval_granted":
+            approvals[entry["phase"]] = {k: entry[k] for k in ("id", "phase", "attempt", "log")}
         elif kind in ("checked", "verified"):
-            checks[entry.get("check", kind)] = entry
+            check_phase = entry.get("phase", "verify")
+            phase_checks = checks.setdefault(check_phase, [])
+            if phase_checks and phase_checks[-1].get("attempt") != entry.get("attempt"):
+                phase_checks.clear()
+            phase_checks.append(entry)
     detailed_phases = {previous_phase}
     if row["phase"] in ("implement", "verify", "review", "document"):
         detailed_phases.update(("plan", "design", "implement"))
@@ -359,7 +366,7 @@ def handoff_snapshot(row, history, *, for_prompt=False):
             item["details"] = entry["details"]
         evidence.append(item)
     results = []
-    for entry in checks.values():
+    for entry in (check for phase_checks in checks.values() for check in phase_checks):
         passed = (entry["passed"] if entry["type"] == "checked" else
                   entry["exit_code"] == 0 and entry["verdict"] == "pass" and entry["before"] == entry["after"])
         item = {k: entry[k] for k in ("check", "phase", "attempt", "log", "exit_code", "after") if k in entry}
@@ -368,10 +375,13 @@ def handoff_snapshot(row, history, *, for_prompt=False):
             item.update({k: entry[k] for k in ("command", "output_tail") if k in entry})
         results.append(item)
     phase = row["phase"]
+    recipe = history[0].get("recipe") or {}
     snapshot = dict(
         schema_version=1, task=row["id"], phase=phase,
         attempt=None if phase == "completed" else f"{row['id']}/{row['turn']}/{phase}",
-        pending_approval=pending_approval(history), handoffs=evidence, checks=results,
+        human_review=recipe.get("human_review", []), pending_approval=pending_approval(history),
+        approvals=[grant for phase, grant in approvals.items() if latest.get(phase, {}).get("log") == grant["log"]],
+        handoffs=evidence, checks=results,
     )
     if not for_prompt:
         snapshot.update(request=row["request"], workspace=row["repo"], criteria=json.loads(row["criteria"]),

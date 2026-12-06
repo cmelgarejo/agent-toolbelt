@@ -399,6 +399,10 @@ else:
         self.assertEqual(self.cli("resume", self.run_id).splitlines(),
                          ["test", "review", "document", "completed"])
         self.assertEqual((self.repo / "answer").read_text(), "ready\n")
+        snapshot = json.loads(self.cli("status", self.run_id, "--handoff"))
+        self.assertEqual(snapshot["human_review"], ["plan", "design"])
+        self.assertEqual([grant["log"] for grant in snapshot["approvals"]], [plan["log"], design["log"]])
+        self.assertIsNone(snapshot["pending_approval"])
         self.assertEqual([e["phase"] for e in self.events() if e["type"] == "approval_granted"],
                          ["plan", "design"])
 
@@ -449,6 +453,19 @@ else:
         self.assertEqual(events[-1]["outcome"], "verification_rejected")
         self.mode.write_text("normal")
         self.assertEqual(self.cli("resume", self.run_id).splitlines(), ["review", "completed"])
+
+    def test_partial_quality_retry_retires_unrun_checks(self):
+        (self.repo / "atb.toml").write_text(
+            '[checks]\nlint = "if test -f retry; then touch modified; fi"\n'
+            'typecheck = "true"\nbuild = "false"\n')
+        self.cli("workflow", "quality", "Run checks", code=1)
+        self.run_id = self.stderr.splitlines()[0].removeprefix("Run ")
+        (self.repo / "retry").touch()
+        self.cli("resume", self.run_id, code=1)
+        snapshot = json.loads(self.cli("status", self.run_id, "--handoff"))
+        self.assertEqual([(e["check"], e["passed"]) for e in snapshot["checks"]], [("lint", False)])
+        self.assertEqual([e["check"] for e in self.events() if e["type"] == "checked"],
+                         ["lint", "typecheck", "build", "lint"])
 
     def test_quality_runs_named_checks_without_an_agent(self):
         (self.repo / "atb.toml").write_text('[checks]\nlint = "true"\ntypecheck = "false"\nbuild = "true"\n')
