@@ -123,6 +123,16 @@ elif phase in ("review", "verify"):
     result["verdict"] = "repair" if mode == "review-reject" else "pass"
 elif phase == "document":
     result["markdown"] = "# Changed answer"
+    result["pr"] = {
+        "type": "Hotfix",
+        "context": "The baseline answer is stale.",
+        "root_cause": "The fixture starts with an outdated answer.",
+        "solution": "Replace the outdated fixture value.",
+        "changes": "Changed answer.",
+        "reproduction": "On the base branch, read answer and observe the old value.",
+        "verification": "Run the recorded check on the PR branch and expect ready.",
+        "rollout": "Revert the commit to restore the previous answer.",
+    }
 result["summary"] = f"{name} handled {phase}"
 answer = json.dumps(result)
 if name == "agy":
@@ -556,7 +566,8 @@ else:
         git(self.repo, "init", "-q", "-b", "main")
         git(self.repo, "config", "user.name", "Toolbelt Test")
         git(self.repo, "config", "user.email", "atb-test@example.invalid")
-        git(self.repo, "add", "answer", "atb.toml")
+        (self.repo / "unchanged.txt").write_text("unchanged\n")
+        git(self.repo, "add", "answer", "atb.toml", "unchanged.txt")
         git(self.repo, "commit", "-qm", "Baseline")
         base = git(self.repo, "rev-parse", "HEAD")
         git(self.repo, "push", str(remote), "HEAD:refs/heads/main")
@@ -575,11 +586,19 @@ else:
         self.assertNotIn(self.run_id, self.cli("runs", "--repo", other))
         self.assertIn(self.run_id, self.cli("runs", "--all"))
 
+        git(worktree, "rm", "--cached", "unchanged.txt")
+        status_before_preview = git(worktree, "status", "--porcelain")
         preview = self.cli("pr", self.run_id)
         self.assertIn("Draft PR preview", preview)
         self.assertIn("+ready", preview)
         self.assertIn("**test**: pass, exit 0", preview)
-        self.assertEqual(git(worktree, "status", "--porcelain"), "M answer")
+        self.assertIn("**Change type:** Hotfix", preview)
+        self.assertIn("## Root cause analysis", preview)
+        self.assertIn("## How to reproduce on the base branch", preview)
+        self.assertIn("## How to test this PR", preview)
+        self.assertIn("### Changed files\n\n- `answer`", preview)
+        self.assertNotIn("unchanged.txt", preview)
+        self.assertEqual(git(worktree, "status", "--porcelain"), status_before_preview)
         self.assertEqual(git(worktree, "rev-parse", "HEAD"), base)
         (worktree / "answer").write_text("changed after verification")
         self.cli("pr", self.run_id, "--publish", code=2)
@@ -620,7 +639,11 @@ elif args[:2] == ["pr", "create"]:
         sys.exit("simulated network failure")
     body = Path(args[args.index("--body-file") + 1]).read_text()
     assert "Changed answer" in body
+    assert "unchanged.txt" not in body
     assert "exit 0" in body
+    assert "The fixture starts with an outdated answer." in body
+    assert "Revert the commit to restore the previous answer." in body
+    assert "## Phase metrics" not in body
     assert str(Path.cwd()) not in body
     revision = subprocess.check_output(
         [{git_bin!r}, "--git-dir", {str(remote)!r}, "rev-parse", "refs/heads/" + branch],
@@ -651,6 +674,166 @@ else:
         self.assertEqual(publications[0]["commit"], revision)
         published = [e for e in self.events() if e["type"] == "pr_published"]
         self.assertEqual([e["url"] for e in published], ["https://github.com/owner/sandbox/pull/1"])
+
+
+class PRDescriptionTest(unittest.TestCase):
+    def test_new_document_handoff_requires_complete_pr_sections(self):
+        from reporting import PR_FIELDS
+        from workflow import handoff_details
+
+        handoff = {"schema_version": 1, "markdown": "Documented change"}
+        for pr in ({}, {"type": "Hotfix"}):
+            with self.subTest(pr=pr), self.assertRaisesRegex(ValueError, "requires all PR fields"):
+                handoff_details({**handoff, "pr": pr}, "document")
+        with self.assertRaisesRegex(ValueError, "requires all PR fields"):
+            handoff_details(handoff, "document")
+        sections = {field: "Fixture section" for field in PR_FIELDS}
+        self.assertEqual(handoff_details({**handoff, "pr": sections}, "document")["pr"], sections)
+
+    def test_document_handoff_rejects_invalid_unicode(self):
+        from reporting import PR_FIELDS
+        from workflow import handoff_details
+
+        sections = {field: "Fixture section" for field in PR_FIELDS}
+        sections["context"] = "\ud800"
+        handoff = {"schema_version": 1, "markdown": "Documented change", "pr": sections}
+        with self.assertRaisesRegex(ValueError, "pr.context must contain valid Unicode"):
+            handoff_details(handoff, "document")
+
+    def test_publication_prepares_body_before_pushing(self):
+        from argparse import Namespace
+        from unittest.mock import Mock, patch
+        from publication import run_pr
+
+        branch = "atb/fixture"
+        url = "https://github.com/owner/repo.git"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            commands = {
+                ("check-ref-format", "refs/heads/main"): "",
+                ("remote", "get-url", "origin"): url,
+                ("remote", "get-url", "--push", "--all", "origin"): url,
+                ("rev-parse", "HEAD"): "1" * 40,
+            }
+            record_commit = Mock()
+            with patch("publication.verified_checkout", return_value=(home, branch, "2" * 40, True)), \
+                    patch("publication.existing_pr", return_value=None), \
+                    patch("publication.git", side_effect=lambda repo, *args: commands[args]), \
+                    patch("publication.pr_body", return_value="\ud800"):
+                with self.assertRaises(UnicodeEncodeError):
+                    run_pr({"id": "fixture", "request": "Change answer"},
+                           Namespace(publish=True, base="main"), home, Mock(), record_commit, Mock())
+            record_commit.assert_not_called()
+
+    def test_legacy_description_preserves_paths_and_changes_heading(self):
+        from reporting import render_pr_body
+
+        run = {
+            "history": [{"type": "checked", "check": "test", "passed": True,
+                         "exit_code": 0, "command": "python /tmp/app-tools/check.py"}],
+            "request": "Update release notes", "criteria": [], "repo": "/tmp/app",
+        }
+        body = render_pr_body(run, ["notes\n\nrelease.md", " notes.txt ", "docs/tmp/app/test.py"])
+        self.assertIn(r"- `notes\n\nrelease.md`", body.splitlines())
+        self.assertIn("- `  notes.txt  `", body.splitlines())
+        self.assertIn("- `docs/tmp/app/test.py`", body.splitlines())
+        self.assertIn("## Changes\n\n### Changed files", body)
+        self.assertIn("Update release notes", body)
+
+
+    def test_legacy_prose_redacts_checkout_paths_and_renders_as_utf8(self):
+        from reporting import render_pr_body
+
+        run = {
+            "request": "Reproduced in /tmp/app.",
+            "repo": "/tmp/app", "criteria": [],
+            "worktree": {"path": "/tmp/my repo"},
+            "history": [{"type": "handoff", "phase": "document", "details": {
+                "markdown": r"Also checked /tmp/app, and /tmp/my\ repo." + " Saved text: \ud800"
+            }}],
+        }
+        body = render_pr_body(run, ["docs/tmp/app/test.py"])
+        self.assertIn("Reproduced in [local checkout path omitted].", body)
+        self.assertIn(r"[local checkout path omitted]. Saved text: \ud800", body)
+        self.assertNotIn(r"/tmp/my\ repo", body)
+        self.assertIn("- `docs/tmp/app/test.py`", body)
+        body.encode("utf-8")
+
+    def test_published_evidence_keeps_commands_in_the_local_report(self):
+        from reporting import render_pr_body
+
+        commands = (
+            "cd /tmp/app/subdir && python /tmp/app/check.py",
+            r"cd /tmp/my\ repo && pytest",
+            "cd /tmp/app; python -m unittest",
+            "python3 -m unittest",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                run = {"repo": "/tmp/my repo", "request": "Update tests", "criteria": [], "history": [
+                    {"type": "checked", "check": "test", "passed": True, "exit_code": 0, "command": command}
+                ]}
+                body = render_pr_body(run, [])
+                self.assertNotIn(command, body)
+                self.assertIn("**test**: pass, exit 0.", body)
+                self.assertIn("See the local run report for the exact commands.", body)
+
+    def test_nested_and_unfinished_fences_are_contained_by_their_sections(self):
+        from reporting import render_pr_body
+
+        pr = {
+            "context": "- ```sh\n  echo ready\n  ```",
+            "root_cause": "```sh\necho example\n```\u00a0",
+        }
+        run = {"request": "Update release notes", "criteria": [], "history": [
+            {"type": "handoff", "phase": "document", "details": {"pr": pr}}
+        ]}
+        body = render_pr_body(run, ["notes.md"])
+        self.assertIn("> - ```sh\n>   echo ready\n>   ```\n\n## Root cause analysis", body)
+        self.assertIn("> echo example\n> ```\u00a0\n\n## Solution", body)
+        self.assertIn("## Verification evidence", body)
+
+    def test_staged_and_committed_file_lists_include_submodule_updates(self):
+        from publication import pr_body
+        from run_worktree import git
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            git(repo, "init", "-q")
+
+            def commit(message):
+                git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                    "commit", "--allow-empty", "-qm", message)
+                return git(repo, "rev-parse", "HEAD")
+
+            previous = commit("Previous submodule revision")
+            current = commit("Current submodule revision")
+            git(repo, "update-index", "--add", "--cacheinfo", f"160000,{previous},vendor")
+            base = commit("Add submodule")
+            git(repo, "config", "diff.ignoreSubmodules", "all")
+            git(repo, "update-index", "--cacheinfo", f"160000,{current},vendor")
+            run = {"history": [], "request": "Update vendor", "criteria": []}
+            self.assertIn("- `vendor`", pr_body(run, repo, ("--cached", base)).splitlines())
+            head = commit("Update submodule")
+            self.assertIn("- `vendor`", pr_body(run, repo, (base, head)).splitlines())
+
+    def test_unterminated_html_comment_does_not_hide_generated_sections(self):
+        from reporting import render_pr_body
+
+        pr = {
+            "context": "Context\n\n<!-- unfinished note",
+            "root_cause": "```html\n<!-- example inside a fence\n```",
+            "solution": "<PRE>example",
+        }
+        run = {"request": "Update release notes", "criteria": [], "history": [
+            {"type": "handoff", "phase": "document", "details": {"pr": pr}}
+        ]}
+        body = render_pr_body(run, ["notes.md"])
+        self.assertIn("> <!-- unfinished note\n> ```\n\n## Root cause analysis", body)
+        self.assertIn("> <!-- example inside a fence\n> ```\n> ````\n\n## Solution", body)
+        self.assertIn("> <PRE>example\n> ```\n\n## Changes", body)
+        self.assertIn("## Verification evidence", body)
 
 
 @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")

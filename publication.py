@@ -2,13 +2,15 @@
 
 from contextlib import closing, contextmanager
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 
-from reporting import render_report
+from reporting import render_pr_body
 from run_worktree import git
 
 
@@ -91,18 +93,35 @@ def verified_checkout(run, snapshot):
     return repo, branch, expected["revision"], committed
 
 
-def draft_diff(repo, base):
-    diff = git(repo, "diff", "--no-ext-diff", "--no-textconv", base, "--")
-    for name in git(repo, "ls-files", "-z", "--others", "--exclude-standard").split("\0"):
-        if name:
-            result = subprocess.run(
-                ["git", "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--", "/dev/null", name],
-                cwd=repo, capture_output=True, text=True, errors="replace",
-            )
-            if result.returncode not in (0, 1):
-                raise ValueError(result.stderr.strip() or f"Cannot diff {name}")
-            diff += "\n" + result.stdout.rstrip("\n")
-    return diff
+@contextmanager
+def preview_revision(repo, base, committed, home):
+    if committed:
+        yield (base, git(repo, "rev-parse", "HEAD")), None
+        return
+
+    # Apply the same staging command as publication, with private Git storage.
+    with TemporaryDirectory(prefix="atb-pr-preview-", dir=home) as directory:
+        private = Path(directory)
+        index = repo / git(repo, "rev-parse", "--git-path", "index")
+        objects = (repo / git(repo, "rev-parse", "--git-path", "objects")).resolve()
+        if index.exists():
+            shutil.copyfile(index, private / "index")
+        (private / "objects").mkdir()
+        env = os.environ.copy()
+        alternates = [json.dumps(str(objects), ensure_ascii=False)]
+        if env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+            alternates.append(env["GIT_ALTERNATE_OBJECT_DIRECTORIES"])
+        env.update(GIT_INDEX_FILE=str(private / "index"),
+                   GIT_OBJECT_DIRECTORY=str(private / "objects"),
+                   GIT_ALTERNATE_OBJECT_DIRECTORIES=os.pathsep.join(alternates))
+        git(repo, "-c", "core.splitIndex=false", "add", "-A", "--", ".", env=env)
+        yield ("--cached", base), env
+
+
+def pr_body(run, repo, revisions, env=None):
+    paths = git(repo, "diff", "--ignore-submodules=none", "--name-only", "--no-renames", "-z",
+                *revisions, "--", raw=True, env=env)
+    return render_pr_body(run, sorted(set(os.fsdecode(paths).split("\0")) - {""}))
 
 
 def existing_pr(repo, target, branch, base, commit):
@@ -119,10 +138,13 @@ def existing_pr(repo, target, branch, base, commit):
 
 def run_pr(run, args, home, snapshot, record_commit, record_pr):
     if not args.publish:
-        repo, branch, base_revision, _ = verified_checkout(run, snapshot)
+        repo, branch, base_revision, committed = verified_checkout(run, snapshot)
+        with preview_revision(repo, base_revision, committed, home) as (revisions, env):
+            body = pr_body(run, repo, revisions, env)
+            diff = git(repo, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                       *revisions, "--", raw=True, env=env).decode("utf-8", errors="replace").strip("\n")
         print(f"# Draft PR preview\n\nBase branch: `{args.base}`\nHead branch: `{branch}`\n")
-        print(render_report(run))
-        diff = draft_diff(repo, base_revision).strip("\n")
+        print(body)
         if diff:
             fence = "`" * max(3, 1 + max((len(part) for part in re.findall(r"`+", diff)), default=0))
             print(f"\n## Diff\n\n{fence}diff\n{diff}\n{fence}")
@@ -150,17 +172,18 @@ def run_pr(run, args, home, snapshot, record_commit, record_pr):
         title = run["request"].strip().splitlines()[0][:72]
         if not committed:
             git(repo, "add", "-A", "--", ".")
-            if not git(repo, "diff", "--cached", "--name-only", base_revision, "--"):
+            if not git(repo, "diff", "--cached", "--ignore-submodules=none", "--name-only",
+                       base_revision, "--"):
                 raise ValueError("The verified run has no changes to publish")
             verified_checkout(run, snapshot)
             git(repo, "commit", "-m", title, "-m", f"Toolbelt-Run: {run['id']}")
         verified_checkout(run, snapshot)
         commit = git(repo, "rev-parse", "HEAD")
-        record_commit(commit, target, branch)
-        git(repo, "push", "--", "origin", f"{commit}:refs/heads/{branch}")
         with TemporaryDirectory(prefix="atb-pr-") as directory:
             body = Path(directory) / "body.md"
-            body.write_text(render_report(run, public=True) + "\n", encoding="utf-8")
+            body.write_text(pr_body(run, repo, (base_revision, commit)) + "\n", encoding="utf-8")
+            record_commit(commit, target, branch)
+            git(repo, "push", "--", "origin", f"{commit}:refs/heads/{branch}")
             try:
                 url = gh(repo, "pr", "create", "--draft", "--repo", target, "--base", args.base,
                          "--head", branch, "--title", title, "--body-file", str(body))

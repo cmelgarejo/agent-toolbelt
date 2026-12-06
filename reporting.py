@@ -1,5 +1,7 @@
 """Render a saved Toolbelt run as a Markdown report."""
 
+from html import escape as escape_html
+import re
 import shlex
 
 
@@ -88,3 +90,120 @@ def render_report(run, public=False):
     if document:
         lines += ["", "## Documentation", "", document]
     return "\n".join(lines)
+
+
+# The document handoff can provide reviewer-facing Markdown for each section.
+PR_FIELDS = {
+    "type": ("Feature, bug fix, incident, hotfix, or another suitable type", 100),
+    "context": ("Problem or opportunity, affected behavior and impact, and relevant issue links", 4000),
+    "root_cause": ("Confirmed cause, supporting evidence and unknowns, or why RCA does not apply", 4000),
+    "solution": ("What the solution changes and why it addresses the problem", 4000),
+    "changes": ("Concrete behavior, API, data, or configuration changes", 4000),
+    "reproduction": ("Preconditions, steps on the base revision, and observed versus expected behavior", 4000),
+    "verification": ("Setup, steps on the PR branch, and expected results for a reviewer", 4000),
+    "rollout": ("Risks, compatibility, deployment, monitoring and rollback steps where relevant", 4000),
+}
+
+
+def render_pr_body(run, changed_paths):
+    """Summarize the current verified change without publishing the run transcript."""
+    handoffs = {}
+    checks = {}
+    for event in run["history"]:
+        if event["type"] == "handoff":
+            phase = event["phase"]
+            if phase == "implement":
+                checks.clear()
+                handoffs.pop("review", None)
+                handoffs.pop("document", None)
+            handoffs[phase] = event
+        elif event["type"] == "checked":
+            checks[event["check"]] = event
+
+    document = handoffs.get("document", {}).get("details", {})
+    pr = document.get("pr", {})
+    implementation = handoffs.get("implement", {}).get("summary")
+    worktree = run.get("worktree") or {}
+    paths = {run.get("repo"), worktree.get("path"), worktree.get("source")}
+    # Redact known checkout prefixes in prose regardless of trailing
+    # punctuation. The Git-derived paths are rendered separately.
+    spellings = {spelling for path in paths if path and path != "/"
+                 for spelling in (path, re.sub(r"([ \t])", r"\\\1", path))}
+    patterns = [re.compile(r"(?<![\w./~-])" + re.escape(path))
+                for path in sorted(spellings, key=len, reverse=True)]
+
+    def public_text(value):
+        for pattern in patterns:
+            value = pattern.sub("[local checkout path omitted]", value)
+        return value
+
+    change_type = " ".join(public_text(pr.get("type", "Unspecified")).split())
+    lines = [f"**Change type:** {escape_html(change_type)}"]
+    sections = [
+        ("Context and impact", pr.get("context") or run["request"]),
+        ("Root cause analysis", pr.get("root_cause") or "No root cause analysis was recorded."),
+        ("Solution", pr.get("solution") or implementation or "See the changed files."),
+        ("Changes", pr.get("changes") or document.get("markdown")),
+        ("How to reproduce on the base branch", pr.get("reproduction") or "No reproduction steps were recorded."),
+        ("How to test this PR", pr.get("verification") or
+         "Check out the PR branch and follow the project's test instructions. "
+         "Verification evidence lists the check results from this run."),
+        ("Risks, rollout, and rollback", pr.get("rollout") or "No rollout or rollback details were recorded."),
+    ]
+    for title, text in sections:
+        if text or (title == "Changes" and changed_paths):
+            lines.extend(("", f"## {title}"))
+            if text:
+                lines.extend(("", *(f"> {line}" if line else ">" for line in public_markdown_lines(public_text(text)))))
+        if title == "Changes" and changed_paths:
+            lines.extend(("", "### Changed files", ""))
+            for path in changed_paths:
+                escaped = path.replace("\\", r"\\").replace("\r", r"\r").replace("\n", r"\n")
+                printable = escaped.encode("utf-8", errors="backslashreplace").decode("utf-8")
+                lines.append(f"- {code_span(printable)}")
+
+    if run["criteria"]:
+        lines.extend(("", "## Acceptance criteria", "", *(public_bullet(public_text(item)) for item in run["criteria"])))
+    lines.extend(("", "## Verification evidence", ""))
+    if checks:
+        for name, check in checks.items():
+            outcome = "pass" if check["passed"] else "failed"
+            lines.append(f"- **{name}**: {outcome}, exit {check['exit_code']}.")
+        lines.extend(("", "See the local run report for the exact commands."))
+    else:
+        lines.append("No project check result was recorded.")
+    review = handoffs.get("review", {}).get("details", {})
+    if review.get("verdict"):
+        lines.append(f"- **Review**: {review['verdict']}.")
+        lines.extend(public_bullet(public_text(finding), indent="  ") for finding in review.get("findings", []))
+    # Saved runs can contain text accepted before the handoff validation.
+    return "\n".join(lines).encode("utf-8", errors="backslashreplace").decode("utf-8")
+
+
+RAW_HTML_START = re.compile(r"<(?:[!?]|/?[A-Za-z][A-Za-z0-9-]*(?=[ \t\r\n/>]|$))")
+
+
+def public_markdown_lines(text):
+    """Keep raw HTML visible as text inside the surrounding Markdown container."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if RAW_HTML_START.search(text):
+        fence = "`" * max(3, fence_length(text))
+        text = f"{fence}text\n{text}\n{fence}"
+    return text.split("\n")
+
+
+def public_bullet(text, indent=""):
+    lines = public_markdown_lines(text)
+    return "\n".join([f"{indent}- {lines[0]}", *(f"{indent}  {line}" for line in lines[1:])])
+
+
+def fence_length(value):
+    return 1 + max((len(part) for part in re.findall(r"`+", value)), default=0)
+
+
+def code_span(value):
+    fence = "`" * fence_length(value)
+    if (value.startswith("`") or value.endswith("`")
+            or (value.startswith(" ") and value.endswith(" ") and value.strip(" "))):
+        value = f" {value} "
+    return f"{fence}{value}{fence}"
