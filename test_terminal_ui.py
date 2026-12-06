@@ -29,6 +29,7 @@ class TerminalUITest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "requires a Unix pseudo-terminal")
     def test_browses_a_run_in_a_real_terminal_without_writing_state(self):
+        import errno
         import fcntl
         import pty
         import select
@@ -49,35 +50,56 @@ class TerminalUITest(unittest.TestCase):
             database = state / "runs.db"
             before = database.read_bytes()
 
-            master, slave = pty.openpty()
-            try:
+            master_fd, slave_fd = pty.openpty()
+            with os.fdopen(master_fd, "r+b", buffering=0) as master, \
+                    os.fdopen(slave_fd, "rb", buffering=0) as slave:
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
                 with subprocess.Popen([sys.executable, "-B", CLI, "tui"], cwd=repo, env=env,
                                       stdin=slave, stdout=slave, stderr=slave) as process:
+                    slave.close()
                     try:
+                        def read_terminal():
+                            readable, _, _ = select.select([master], [], [], 0.1)
+                            if not readable:
+                                return b""
+                            try:
+                                return master.read(65536) or None
+                            except OSError as error:
+                                if error.errno != errno.EIO:
+                                    raise
+                                # Linux reports EIO when the last slave closes.
+                                return None
+
                         def wait_for(fragment):
-                            output = b""
+                            output = bytearray()
                             deadline = time.monotonic() + 8
                             while fragment not in output and time.monotonic() < deadline:
-                                readable, _, _ = select.select([master], [], [], 0.1)
-                                if readable:
-                                    output += os.read(master, 65536)
-                                if process.poll() is not None:
+                                chunk = read_terminal()
+                                if chunk is None:
                                     break
+                                output.extend(chunk)
                             self.assertIn(fragment, output)
                             return output
 
                         wait_for(b"Enter Report")
-                        os.write(master, b"j\r")
+                        master.write(b"j\r")
                         self.assertIn(b"Older test request", wait_for(b"## Acceptance criteria"))
-                        os.write(master, b"\x1b")
+                        master.write(b"\x1b")
                         wait_for(b"Enter Report")
-                        os.write(master, b"q")
-                        self.assertEqual(process.wait(timeout=5), 0)
+                        master.write(b"q")
+
+                        # Curses can wait for pending terminal output while
+                        # restoring terminal modes. Drain it until exit.
+                        deadline = time.monotonic() + 5
+                        output = bytearray()
+                        while process.poll() is None and time.monotonic() < deadline:
+                            chunk = read_terminal()
+                            if chunk is None:
+                                time.sleep(0.01)
+                            else:
+                                output.extend(chunk)
+                        self.assertEqual(process.poll(), 0, f"TUI output after quit: {output!r}")
                     finally:
                         if process.poll() is None:
                             process.kill()
-            finally:
-                os.close(slave)
-                os.close(master)
             self.assertEqual(database.read_bytes(), before)
