@@ -384,9 +384,9 @@ atb init --yes \
   --phase-skill 'review=team-review'
 ```
 
-Checks accept `test`, `lint`, `typecheck`, and `build`. Harnesses and skills can be repeated; skills accept local Markdown paths or HTTPS URLs. Use `--phase-skill PHASE=` to select an empty list, or `--disable-skill PHASE=NAME` to remove one assignment. To disable a skill source, use `--skill NAME=false`. Init discovers the Git root, preserves unrelated TOML settings and comments, validates the proposed file before writing, and refuses invalid TOML. If an edited value spans multiple lines, init declines the edit rather than reformatting it; untouched multiline values remain intact. It does not configure human approval gates or add factory runtime behavior.
+Checks accept `test`, `lint`, `typecheck`, and `build`. Harnesses and skills can be repeated; skills accept local Markdown paths or HTTPS URLs. Use `--phase-skill PHASE=` to select an empty list, or `--disable-skill PHASE=NAME` to remove one assignment. To disable a skill source, use `--skill NAME=false`. Init discovers the Git root, preserves unrelated TOML settings and comments, validates the proposed file before writing, and refuses invalid TOML. If an edited value spans multiple lines, init declines the edit rather than reformatting it; untouched multiline values remain intact. When a value spans multiple lines, edit that value directly in the TOML file. Human approval remains a per-run choice.
 
-Toolbelt ships with an `atb.toml` catalog. A new project config starts from that catalog: Pstack's Poteto Mode in `explore` and `verify`, and Impeccable and Caveman in `implement`. Toolbelt downloads their Markdown from pinned upstream Git revisions when it prepares a phase prompt.
+Toolbelt ships with an `atb.toml` catalog. A new project config starts from that catalog: Pstack's Poteto Mode in `explore`, `plan`, `review`, and `verify`, and Caveman in `implement`. For frontend work, select `--phase-skill implement=caveman,impeccable`. Toolbelt downloads their Markdown from pinned upstream Git revisions when it prepares a phase prompt.
 
 This example mixes an HTTPS URL and a local Markdown file.
 

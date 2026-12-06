@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -39,8 +40,7 @@ class RepoInitTest(unittest.TestCase):
         self.assertIn('implement = "pi"', config)
         self.assertIn('ux = "skills/ux.md"', config)
         self.assertIn('implement = ["ux"]', config)
-        subprocess.run([os.sys.executable, "-B", "-c",
-                        f"import sys; from pathlib import Path; sys.path.insert(0, {str(CLI.parent)!r}); from skill_config import read_config; print(read_config(Path({str(self.repo / 'atb.toml')!r}))['checks']['test'])"], check=True)
+        self.assertEqual(tomllib.loads(config)["checks"]["test"], "python -m unittest")
         out, _ = self.cli("--yes", "--check", "test=python -m unittest", "--check", "lint=ruff check .",
                           "--harness", "implement=pi", "--skill", "ux=skills/ux.md",
                           "--phase-skill", "implement=ux")
@@ -51,7 +51,8 @@ class RepoInitTest(unittest.TestCase):
         from skill_config import read_config
         config = read_config(self.repo / "atb.toml")
         self.assertEqual(config["phase_skills"], {
-            "explore": ["pstack"], "implement": ["impeccable", "caveman"], "verify": ["pstack"]})
+            "explore": ["pstack"], "plan": ["pstack"], "review": ["pstack"],
+            "implement": ["caveman"], "verify": ["pstack"]})
         self.assertTrue(config["skills"]["pstack"].startswith("https://"))
 
     def test_finds_root_from_subdirectory_and_preserves_config_comments_and_other_keys(self):
@@ -75,12 +76,37 @@ class RepoInitTest(unittest.TestCase):
         self.assertEqual(target.read_bytes(), before)
 
     def test_interactive_cancel_does_not_write(self):
-        answers = ["pytest"] + [""] * 20 + ["n"]
+        answers = ["pytest", "", "n"]
         output = io.StringIO()
         with patch("builtins.input", side_effect=answers), contextlib.redirect_stdout(output):
             self.assertEqual(run_init(["--repo", str(self.repo)]), 0)
         self.assertFalse((self.repo / "atb.toml").exists())
         self.assertIn("Cancelled", output.getvalue())
+
+    def test_interactive_phase_assignment_from_the_catalog(self):
+        def answer(prompt):
+            if prompt.startswith(("Customize", "Write this")):
+                return "y"
+            if prompt.startswith("Skills for implement"):
+                return "caveman,impeccable"
+            return ""
+        with patch("builtins.input", side_effect=answer), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run_init(["--repo", str(self.repo)]), 0)
+        config = tomllib.loads((self.repo / "atb.toml").read_text())
+        self.assertEqual(config["phase_skills"]["implement"], ["caveman", "impeccable"])
+
+    def test_check_edit_preserves_table_and_literal_string_comments(self):
+        path = self.repo / "atb.toml"
+        path.write_text("[checks] # local checks\ntest = 'echo #old' # keep this\n")
+        self.cli("--yes", "--check", "test=pytest")
+        self.assertEqual(path.read_text(), '[checks] # local checks\ntest = "pytest" # keep this\n')
+
+    def test_busy_config_is_preserved(self):
+        lock = self.repo / "atb.toml.lock"
+        lock.write_text("writer")
+        self.cli("--yes", code=2)
+        self.assertEqual(lock.read_text(), "writer")
+        self.assertFalse((self.repo / "atb.toml").exists())
 
     def test_bad_skill_source_and_unknown_check_do_not_write(self):
         self.cli("--yes", "--skill", "unsafe=file.txt", code=2)
@@ -107,12 +133,12 @@ class RepoInitTest(unittest.TestCase):
             count += 1
             if count == 1:
                 return "new"
-            if count == 22:
+            if count == 3:
                 target.write_text("[checks]\ntest = 'someone else'\n")
                 return "y"
             return ""
 
-        # Four checks, eight harnesses, skill prompt, eight phase selections, and confirmation.
+        # Test command, optional customization, and the final diff.
         with patch("builtins.input", side_effect=answer):
             with self.assertRaises(SystemExit) as error:
                 run_init(["--repo", str(self.repo)])
@@ -123,7 +149,7 @@ class RepoInitTest(unittest.TestCase):
         target = self.repo / "atb.toml"
         original = b"# comment\r\n[checks]\r\ntest = 'pytest'\r\n"
         target.write_bytes(original)
-        answers = [""] * 21
+        answers = ["", ""]
         with patch("builtins.input", side_effect=answers), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(run_init(["--repo", str(self.repo)]), 0)
         self.assertEqual(target.read_bytes(), original)

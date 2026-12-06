@@ -6,13 +6,13 @@ import json
 import os
 import re
 import subprocess
-import tempfile
+import tomllib
 from pathlib import Path
 
-from skill_config import DEFAULT_CONFIG, read_config, validate_url
+from skill_config import DEFAULT_CONFIG, validate_url
+from workflow import HANDOFF_FIELDS, HARNESSES
 
-PHASES = ("explore", "plan", "design", "implement", "verify", "review", "document", "prompt")
-HARNESS = ("codex", "pi", "claude", "opencode", "gemini", "agy", "grok")
+PHASES = tuple(HANDOFF_FIELDS)
 
 
 def project_root(path):
@@ -38,11 +38,12 @@ def toml_value(value):
 
 def _table_lines(lines, table):
     header = f"[{table}]"
-    starts = [i for i, line in enumerate(lines) if line.strip() == header]
+    pattern = re.compile(rf"\s*\[\s*{table}\s*\]\s*(?:#.*)?$")
+    starts = [i for i, line in enumerate(lines) if pattern.fullmatch(line)]
     if starts:
         start = starts[0]
         end = next((i for i in range(start + 1, len(lines))
-                    if re.match(r"\s*\[[^\]]+\]\s*(?:#.*)?$", lines[i])), len(lines))
+                    if re.match(r"\s*\[.+\]\s*(?:#.*)?$", lines[i])), len(lines))
         return start, end
     if lines and lines[-1].strip():
         lines.append("")
@@ -52,11 +53,7 @@ def _table_lines(lines, table):
 
 def set_value(text, table, key, value):
     newline = "\r\n" if "\r\n" in text else "\n"
-    try:
-        import tomllib
-        current = tomllib.loads(text)
-    except (ImportError, ValueError):
-        current = {}
+    current = tomllib.loads(text)
     if isinstance(current.get(table), dict) and current[table].get(key, object()) == value:
         return text
     lines = text.splitlines()
@@ -74,21 +71,20 @@ def set_value(text, table, key, value):
         line = lines[found]
         match = re.match(rf"^(\s*{re.escape(key)}\s*=\s*)(.*)$", line)
         old = match.group(2)
-        # Replacing a multiline assignment would risk dropping comments or adjacent values.
-        if old.count("[") > old.count("]"):
-            raise ValueError(f"Cannot safely update multiline value [{table}].{key}")
+        # A complete TOML assignment ends before its trailing comment. Ask
+        # the parser so hashes in quoted strings stay part of the value.
+        try:
+            tomllib.loads(line)
+        except tomllib.TOMLDecodeError:
+            raise ValueError(f"Edit multiline value [{table}].{key} in the project file") from None
         comment = ""
-        quoted = False
-        escaped = False
-        for pos, char in enumerate(old):
-            if char == '"' and not escaped:
-                quoted = not quoted
-            if char == "#" and not quoted:
-                comment = old[pos:]
-                break
-            escaped = char == "\\" and not escaped
-            if char != "\\":
-                escaped = False
+        for marker in re.finditer("#", old):
+            try:
+                tomllib.loads(line[:match.start(2) + marker.start()])
+            except tomllib.TOMLDecodeError:
+                continue
+            comment = old[marker.start():]
+            break
         lines[found] = match.group(1) + serialized + ((" " + comment) if comment else "")
     return newline.join(lines) + newline
 
@@ -123,7 +119,7 @@ def _validate_config(config, path):
             for key, value in config.get("checks", {}).items()):
         raise ValueError(f"{path}: [checks] must contain nonempty test, lint, typecheck, or build commands")
     if not isinstance(config.get("harnesses", {}), dict) or any(
-            phase not in PHASES or harness not in HARNESS
+            phase not in PHASES or harness not in HARNESSES
             for phase, harness in config.get("harnesses", {}).items()):
         raise ValueError(f"{path}: [harnesses] must map supported agent phases to harnesses")
     sources = config.get("skills", {})
@@ -143,7 +139,13 @@ def _interactive(existing):
     print("Configure project defaults in atb.toml. Blank keeps the current value or skips.")
     checks = {}
     current = existing.get("checks", {})
-    for key, label in (("test", "Test command"), ("lint", "Lint command"),
+    test = input(f"Test command [{current.get('test', '')}]: ").strip()
+    if test:
+        checks["test"] = test
+    print("Available skills:", ", ".join(existing.get("skills", {})) or "none configured")
+    if input("Customize other checks, harnesses or skills? [y/N] ").strip().lower() not in ("y", "yes"):
+        return checks, {}, {}, {}
+    for key, label in (("lint", "Lint command"),
                        ("typecheck", "Typecheck command"), ("build", "Build command")):
         answer = input(f"{label} [{current.get(key, '')}]: ").strip()
         if answer:
@@ -207,28 +209,30 @@ def run_init(argv=None):
         if path.exists():
             original = path.read_bytes()
             text = original.decode("utf-8")
-            existing = read_config(path)
+
         else:
             original = None
             text = DEFAULT_CONFIG.read_text(encoding="utf-8")
-            existing = read_config(DEFAULT_CONFIG)
+            # Default project assignments for the executed SDLC phases.
+            for phase, names in (("plan", ["pstack"]), ("review", ["pstack"]), ("implement", ["caveman"])):
+                text = set_value(text, "phase_skills", phase, names)
+        try:
+            existing = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as error:
+            raise ValueError(f"{path}: {error}") from error
         _validate_config(existing, path)
         if args.yes:
             checks, harnesses, skills, phase_skills, disabled = _requested(args)
         else:
             if any((args.check, args.harness, args.skill, args.phase_skill, args.disable_skill)):
                 parser.error("--yes is required when passing configuration options")
-            try:
-                checks, harnesses, skills, phase_skills = _interactive(existing)
-            except EOFError:
-                print("Cancelled; no files changed.")
-                return 0
+            checks, harnesses, skills, phase_skills = _interactive(existing)
             disabled = set()
         for key, value in checks.items():
             if key not in ("test", "lint", "typecheck", "build") or not value.strip():
                 raise ValueError(f"Invalid check {key!r}")
         for phase, harness in harnesses.items():
-            if phase not in PHASES or harness not in HARNESS:
+            if phase not in PHASES or harness not in HARNESSES:
                 raise ValueError(f"Unsupported harness assignment {phase}={harness}")
         merged_skills = dict(existing.get("skills", {}))
         for name, source in skills.items():
@@ -267,7 +271,6 @@ def run_init(argv=None):
             if phase in phase_skills or any(item.split("=", 1)[0] == phase for item in disabled):
                 updated = set_value(updated, "phase_skills", phase, names)
         try:
-            import tomllib
             actual = tomllib.loads(updated)
         except (ImportError, ValueError) as error:
             raise ValueError(f"Proposed TOML is invalid: {error}") from error
@@ -285,25 +288,29 @@ def run_init(argv=None):
         if not args.yes and input("Write this configuration? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Cancelled; no files changed.")
             return 0
-        current = path.read_bytes() if path.exists() else None
-        if current != original:
-            raise ValueError(f"{path} changed while initialization was in progress; no changes written")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
-        fd, temp_name = tempfile.mkstemp(prefix=".atb.toml.", dir=path.parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as output:
-                output.write(updated)
+        # Acquire the writer lock with exclusive creation, as Git does for
+        # config updates. It doubles as the staging file for atomic replace.
+        lock = path.with_name(path.name + ".lock")
+        with lock.open("xb") as output:
+            try:
+                if path.is_symlink():
+                    raise ValueError(f"Cannot replace a symlink: {path}")
+                current = path.read_bytes() if path.exists() else None
+                if current != original:
+                    raise ValueError(f"{path} changed while initialization was in progress; no changes written")
+                if original is not None:
+                    os.chmod(lock, path.stat().st_mode & 0o777)
+                output.write(updated.encode("utf-8"))
                 output.flush()
                 os.fsync(output.fileno())
-            os.chmod(temp_name, mode)
-            current = path.read_bytes() if path.exists() else None
-            if current != original:
-                raise ValueError(f"{path} changed while initialization was in progress; no changes written")
-            os.replace(temp_name, path)
-        finally:
-            if os.path.exists(temp_name):
-                os.unlink(temp_name)
+                output.close()  # Windows requires a closed handle for rename.
+                if (path.read_bytes() if path.exists() else None) != original or path.is_symlink():
+                    raise ValueError(f"{path} changed while initialization was in progress; no changes written")
+                os.replace(lock, path)
+            except BaseException:
+                output.close()
+                lock.unlink(missing_ok=True)
+                raise
         print(f"Initialized {path}")
         return 0
     except EOFError:
