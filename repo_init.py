@@ -3,6 +3,7 @@
 import argparse
 import difflib
 import json
+import math
 import os
 import re
 import subprocess
@@ -36,6 +37,19 @@ def parse_pair(value, label):
 def toml_value(value):
     return json.dumps(value, ensure_ascii=False)
 
+
+
+def toml_equal(left, right):
+    if isinstance(left, dict) and isinstance(right, dict):
+        return (left.keys() == right.keys()
+                and all(toml_equal(left[key], right[key]) for key in left))
+    if isinstance(left, list) and isinstance(right, list):
+        return (len(left) == len(right)
+                and all(toml_equal(a, b) for a, b in zip(left, right)))
+    if (isinstance(left, float) and isinstance(right, float)
+            and math.isnan(left) and math.isnan(right)):
+        return True
+    return type(left) is type(right) and left == right
 
 def _table_lines(lines, table):
     header = f"[{table}]"
@@ -288,7 +302,7 @@ def run_init(argv=None):
             actual = tomllib.loads(updated)
         except (ImportError, ValueError) as error:
             raise ValueError(f"Proposed TOML is invalid: {error}") from error
-        if actual != expected:
+        if not toml_equal(actual, expected):
             raise ValueError("Proposed TOML would alter or drop existing configuration; no changes written")
         if original is not None and updated.encode("utf-8") == original:
             print(f"No changes: {path}")

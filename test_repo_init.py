@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -135,6 +136,14 @@ class RepoInitTest(unittest.TestCase):
         self.assertIn('release = ["test"] # keep me', value)
         self.assertIn('test = "make test" # existing', value)
         self.assertIn('implement = "codex"', value)
+
+    def test_nan_in_unrelated_toml_table_does_not_block_config_update(self):
+        path = self.repo / "atb.toml"
+        path.write_text("[custom]\nthreshold = nan\n\n[checks]\ntest = 'old'\n")
+        self.cli("--yes", "--check", "test=changed")
+        config = tomllib.loads(path.read_text())
+        self.assertEqual(config["checks"]["test"], "changed")
+        self.assertTrue(math.isnan(config["custom"]["threshold"]))
 
     def test_invalid_toml_is_left_untouched(self):
         target = self.repo / "atb.toml"
