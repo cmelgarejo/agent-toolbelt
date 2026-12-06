@@ -4,7 +4,7 @@ Agent Toolbelt (`atb`) runs the software development lifecycle (SDLC) from your 
 
 ## Get started
 
-Install Python 3.11+, Git, and the coding-agent CLI you want to use. Agent phases use Codex by default. Define `atb` in your shell, replacing the path with your Toolbelt clone. Then run it from the checkout you want to change.
+Install Python 3.11+, Git, and the coding-agent CLI you want to use. Agent phases use Codex by default. Once installed, run `atb` from the checkout you want to change.
 
 ### Install with pipx
 
@@ -19,8 +19,9 @@ On Windows, run `pipx ensurepath` if `atb` is not found after installation, then
 
 To update a GitHub install, run `pipx upgrade agent-toolbelt`. To install from a local checkout while developing, run `pipx install --force .` from its root.
 
+You can also use the existing source launcher by defining `atb() { python3 -B /path/to/agent-toolbelt/toolbelt.py "$@"; }` in a POSIX shell.
+
 ```sh
-atb() { python3 -B /path/to/agent-toolbelt/toolbelt.py "$@"; }
 atb sdlc "Add a health endpoint for the worker" --check 'python3 -m unittest'
 ```
 
