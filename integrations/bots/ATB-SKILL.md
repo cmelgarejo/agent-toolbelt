@@ -39,6 +39,63 @@ Record each delegate's role, scope and evidence in the test transcript. On
 single-agent hosts, confirm the same phases run and review is identified as
 self-review.
 
+## Factory pilot in OpenMausBot
+
+Enable the same `atb` skill on the orchestrator. Use a fresh, disposable
+workspace and the host's native delegation, file, command, and browser
+tools. Assign Developer, QA, and Reviewer to distinct delegates and
+record their identities in the handoff. Give QA and Reviewer read access
+to the exact app revision. Make the local fixture reachable from QA's
+browser and keep the QA suite in its authorized storage. This pilot
+needs no ATB CLI.
+
+Paste this into a new thread with the orchestrator:
+
+> Use `atb` to run a factory pilot for a local form with one name field
+> and a submit button. Set up a disposable workspace. This is a local
+> exercise with synthetic data.
+>
+> - **AC-01.** Given an empty name field, when I submit the form, then I
+>   see a required-field error and no success message.
+> - **AC-02.** Given I enter `Ada`, when I submit the form, then I see
+>   `Saved` and no required-field error.
+>
+> Write the versioned spec from these criteria. Have a separate
+> Specification Reviewer check it for ambiguity, contradictions, and
+> missing rules before the design starts. Record the design and stable
+> test selectors in a short document. Keep the spec and QA tests outside the
+> Developer's write scope using the host's authorized permissions. Keep
+> the work local to the disposable workspace and QA storage. You may make
+> local commits in the disposable workspace to identify the revisions.
+>
+> Ask QA to author the acceptance checks from the reviewed spec. Ask the
+> Developer to create an initial fixture revision that deliberately shows
+> `Saved` on a blank submission and works for `Ada`. Ask QA to use browser
+> automation when available and confirm that AC-01 fails for the seeded
+> defect and AC-02 passes. Have the Developer repair the form and run its
+> unit tests. Ask QA to rerun the same acceptance checks against the exact
+> repaired revision and report each criterion's result. Have the Code
+> Reviewer inspect the final diff and QA evidence against the spec.
+>
+> If the host can enforce separate write access, have QA create a
+> harmless sentinel beside its test files. Have the Developer identity
+> attempt one write to that disposable sentinel through its normal tools.
+> Record the denial and have QA confirm the sentinel is unchanged. If the
+> write succeeds, record the protection check as failed. If the host
+> cannot enforce separate access, record that check as pending.
+>
+> Report the role assignments, spec and design versions, app revisions,
+> QA suite version or fingerprint, commands or browser steps, observed
+> failures and passes for each criterion, and the review result. If
+> delegation or browser automation is unavailable, mark the affected
+> verification pending. Keep the report with the task handoff.
+
+Use the host transcript and recorded tool outputs to confirm the distinct
+delegates, the failure on the initial revision, the two passes on the
+repaired revision with the same QA suite, and the review of that revision.
+Record the runtime write-denial result separately. This pilot awaits a
+live run in OpenMausBot.
+
 ## Multiple PRs for one feature
 
 OpenMausBot can delegate bounded work to other bots and return their status
