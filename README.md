@@ -23,6 +23,8 @@ To update a GitHub install, run `pipx upgrade agent-toolbelt`. To install from a
 
 Tagged builds of the single-file `atb` command are built for Linux x86_64, macOS arm64 and x86_64, and Windows x86_64. The build includes Python and Toolbelt's bundled prompt, skill, and default configuration files. It does not install Git or coding-agent CLIs; install those separately for the features you use.
 
+Git, coding-agent CLIs, and configured checks are found through the host's `PATH` and use its credentials and environment settings. The standalone command restores the host library lookup settings when it starts those external programs.
+
 Open the tagged run in [Standalone binaries workflow](https://github.com/cmelgarejo/agent-toolbelt/actions/workflows/standalone.yml), then download the artifact for your operating system and architecture. Each artifact contains an archive and a `.sha256` checksum file. These are workflow artifacts, not GitHub Release assets; no release is published automatically.
 
 On Linux and macOS, extract the `.tar.gz` archive and run `./atb`. On Windows, extract the `.zip` archive and run `.\\atb.exe`. The CLI supports the same commands as the Python install. A project-local `atb.toml` still overrides the bundled default.

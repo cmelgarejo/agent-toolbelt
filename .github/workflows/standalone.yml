@@ -29,6 +29,8 @@ jobs:
           python-version: "3.12"
       - name: Install application and PyInstaller
         run: python -m pip install --upgrade pip 'pyinstaller>=6.11,<7' .
+      - name: Test child-process environment handling
+        run: python -m unittest test_external_process
       - name: Build and smoke-test standalone archive
         run: python scripts/build_standalone.py --target ${{ matrix.target }} --output-dir release-output
 
@@ -54,6 +56,8 @@ jobs:
           python-version: "3.12"
       - name: Install application and PyInstaller
         run: python -m pip install --upgrade pip 'pyinstaller>=6.11,<7' .
+      - name: Test child-process environment handling
+        run: python -m unittest test_external_process
       - name: Build, archive, checksum, and smoke-test
         run: python scripts/build_standalone.py --target ${{ matrix.target }} --output-dir release-output
       - name: Upload downloadable archive and checksum

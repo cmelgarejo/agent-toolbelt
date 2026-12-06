@@ -7,10 +7,12 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+import subprocess
+
+from external_process import run_external
 from publication import gh, github_repo
 from run_worktree import git
 
@@ -44,7 +46,7 @@ def pr_metadata(repo, target, number):
 
 
 def git_bytes(repo, *args, env, input=None):
-    result = subprocess.run(["git", *args], cwd=repo, env=env, input=input, capture_output=True)
+    result = run_external(["git", *args], cwd=repo, env=env, input=input, capture_output=True)
     if result.returncode:
         raise ValueError(result.stderr.decode("utf-8", "replace").strip()
                          or f"git {args[0]} exited with code {result.returncode}")
@@ -75,8 +77,8 @@ def pinned_diff(repo, metadata):
     env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull)
     missing = []
     for revision in dict.fromkeys((base, head)):
-        check = subprocess.run(["git", "cat-file", "-e", f"{revision}^{{commit}}"],
-                               cwd=repo, capture_output=True, env=env)
+        check = run_external(["git", "cat-file", "-e", f"{revision}^{{commit}}"],
+                             cwd=repo, capture_output=True, env=env)
         if check.returncode:
             missing.append(revision)
     if missing:
