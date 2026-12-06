@@ -84,7 +84,7 @@ class RepoInitTest(unittest.TestCase):
         self.assertIn("Cancelled", output.getvalue())
 
     def test_interactive_explains_remaining_configuration_prompts(self):
-        answers = iter(["", "y", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""])
+        answers = iter(["", "y"] + [""] * 20)
         output = io.StringIO()
         with patch("builtins.input", side_effect=lambda _prompt: next(answers)), contextlib.redirect_stdout(output):
             self.assertEqual(run_init(["--repo", str(self.repo)]), 0)
