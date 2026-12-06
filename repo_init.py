@@ -1,0 +1,316 @@
+"""Initialize project-local Agent Toolbelt configuration."""
+
+import argparse
+import difflib
+import json
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+from skill_config import DEFAULT_CONFIG, read_config, validate_url
+
+PHASES = ("explore", "plan", "design", "implement", "verify", "review", "document", "prompt")
+HARNESS = ("codex", "pi", "claude", "opencode", "gemini", "agy", "grok")
+
+
+def project_root(path):
+    result = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=path,
+                           capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(f"Not inside a Git checkout: {path}")
+    return Path(result.stdout.strip()).resolve()
+
+
+def parse_pair(value, label):
+    if "=" not in value:
+        raise ValueError(f"{label} must use NAME=VALUE")
+    name, item = value.split("=", 1)
+    if not name.strip() or not item.strip():
+        raise ValueError(f"{label} must use nonempty NAME=VALUE")
+    return name.strip(), item.strip()
+
+
+def toml_value(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _table_lines(lines, table):
+    header = f"[{table}]"
+    starts = [i for i, line in enumerate(lines) if line.strip() == header]
+    if starts:
+        start = starts[0]
+        end = next((i for i in range(start + 1, len(lines))
+                    if re.match(r"\s*\[[^\]]+\]\s*(?:#.*)?$", lines[i])), len(lines))
+        return start, end
+    if lines and lines[-1].strip():
+        lines.append("")
+    lines.extend([header])
+    return len(lines) - 1, len(lines)
+
+
+def set_value(text, table, key, value):
+    newline = "\r\n" if "\r\n" in text else "\n"
+    try:
+        import tomllib
+        current = tomllib.loads(text)
+    except (ImportError, ValueError):
+        current = {}
+    if isinstance(current.get(table), dict) and current[table].get(key, object()) == value:
+        return text
+    lines = text.splitlines()
+    start, end = _table_lines(lines, table)
+    found = None
+    for i in range(start + 1, end):
+        match = re.match(rf"^(\s*{re.escape(key)}\s*=)(.*)$", lines[i])
+        if match:
+            found = i
+            break
+    serialized = toml_value(value)
+    if found is None:
+        lines.insert(end, f"{key} = {serialized}")
+    else:
+        line = lines[found]
+        match = re.match(rf"^(\s*{re.escape(key)}\s*=\s*)(.*)$", line)
+        old = match.group(2)
+        # Replacing a multiline assignment would risk dropping comments or adjacent values.
+        if old.count("[") > old.count("]"):
+            raise ValueError(f"Cannot safely update multiline value [{table}].{key}")
+        comment = ""
+        quoted = False
+        escaped = False
+        for pos, char in enumerate(old):
+            if char == '"' and not escaped:
+                quoted = not quoted
+            if char == "#" and not quoted:
+                comment = old[pos:]
+                break
+            escaped = char == "\\" and not escaped
+            if char != "\\":
+                escaped = False
+        lines[found] = match.group(1) + serialized + ((" " + comment) if comment else "")
+    return newline.join(lines) + newline
+
+
+def _requested(args):
+    checks = {}
+    harnesses = {}
+    skills = {}
+    phase_skills = {}
+    disable = set(args.disable_skill)
+    for item in args.check:
+        checks.update([parse_pair(item, "--check")])
+    for item in args.harness:
+        phase, harness = parse_pair(item, "--harness")
+        harnesses[phase] = harness
+    for item in args.skill:
+        name, source = parse_pair(item, "--skill")
+        skills[name] = source
+    for item in args.phase_skill:
+        if "=" not in item or not item.split("=", 1)[0].strip():
+            raise ValueError("--phase-skill must use PHASE=NAME[,NAME]")
+        phase, names = item.split("=", 1)
+        phase = phase.strip()
+        phase_skills[phase] = [name.strip() for name in names.split(",") if name.strip()]
+    return checks, harnesses, skills, phase_skills, disable
+
+
+def _validate_config(config, path):
+    allowed_check = {"test", "lint", "typecheck", "build"}
+    if not isinstance(config.get("checks", {}), dict) or any(
+            key not in allowed_check or not isinstance(value, str) or not value.strip()
+            for key, value in config.get("checks", {}).items()):
+        raise ValueError(f"{path}: [checks] must contain nonempty test, lint, typecheck, or build commands")
+    if not isinstance(config.get("harnesses", {}), dict) or any(
+            phase not in PHASES or harness not in HARNESS
+            for phase, harness in config.get("harnesses", {}).items()):
+        raise ValueError(f"{path}: [harnesses] must map supported agent phases to harnesses")
+    sources = config.get("skills", {})
+    selections = config.get("phase_skills", {})
+    if not isinstance(sources, dict) or any(
+            source is not False and (not isinstance(source, str) or not source.strip())
+            for source in sources.values()):
+        raise ValueError(f"{path}: [skills] entries must be Markdown paths, HTTPS URLs, or false")
+    if not isinstance(selections, dict) or any(
+            phase not in PHASES or not isinstance(names, list)
+            or any(not isinstance(name, str) or name not in sources for name in names)
+            or len(names) != len(set(names)) for phase, names in selections.items()):
+        raise ValueError(f"{path}: [phase_skills] must list distinct declared skills for each phase")
+
+
+def _interactive(existing):
+    print("Configure project defaults in atb.toml. Blank keeps the current value or skips.")
+    checks = {}
+    current = existing.get("checks", {})
+    for key, label in (("test", "Test command"), ("lint", "Lint command"),
+                       ("typecheck", "Typecheck command"), ("build", "Build command")):
+        answer = input(f"{label} [{current.get(key, '')}]: ").strip()
+        if answer:
+            checks[key] = answer
+    harnesses = {}
+    current = existing.get("harnesses", {})
+    for phase in PHASES:
+        answer = input(f"Harness for {phase} [{current.get(phase, '')}]: ").strip()
+        if answer:
+            harnesses[phase] = answer
+    sources = dict(existing.get("skills", {}))
+    selections = {key: list(value) for key, value in existing.get("phase_skills", {}).items()}
+    new_sources = {}
+    changed_selections = {}
+    while True:
+        answer = input("Add skill NAME=local-path-or-HTTPS-URL (use false to disable; blank to finish): ").strip()
+        if not answer:
+            break
+        name, source = parse_pair(answer, "skill")
+        sources[name] = source
+        new_sources[name] = source
+        phase = input(f"  Assign to phase ({', '.join(PHASES)}) or blank to skip: ").strip()
+        if phase:
+            if phase not in PHASES:
+                raise ValueError(f"Unknown phase {phase!r}")
+            selections.setdefault(phase, [])
+            if name not in selections[phase]:
+                selections[phase].append(name)
+            changed_selections[phase] = list(selections[phase])
+    for phase in PHASES:
+        names = selections.get(phase, [])
+        answer = input(f"Skills for {phase} ({', '.join(names) or 'none'}); enter names or '-' to disable all: ").strip()
+        if answer == "-":
+            changed_selections[phase] = []
+        elif answer:
+            names = [name.strip() for name in answer.split(",") if name.strip()]
+            if len(names) != len(set(names)) or any(name not in sources for name in names):
+                raise ValueError(f"Invalid skill selection for phase {phase!r}")
+            changed_selections[phase] = names
+    return checks, harnesses, new_sources, changed_selections
+
+
+def run_init(argv=None):
+    parser = argparse.ArgumentParser(prog="atb init", description=__doc__)
+    parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Checkout or subdirectory to configure")
+    parser.add_argument("--check", action="append", default=[], metavar="NAME=COMMAND",
+                        help="Set test, lint, typecheck, or build command (repeatable)")
+    parser.add_argument("--harness", action="append", default=[], metavar="PHASE=HARNESS",
+                        help="Set phase harness (repeatable)")
+    parser.add_argument("--skill", action="append", default=[], metavar="NAME=SOURCE",
+                        help="Add or update a Markdown skill path or HTTPS URL")
+    parser.add_argument("--phase-skill", action="append", default=[], metavar="PHASE=NAME[,NAME]",
+                        help="Select skills for a phase (repeatable)")
+    parser.add_argument("--disable-skill", action="append", default=[], metavar="PHASE=NAME",
+                        help="Disable one skill in a phase (repeatable)")
+    parser.add_argument("--yes", action="store_true", help="Apply supplied options without prompting")
+    args = parser.parse_args(argv)
+    try:
+        root = project_root(args.repo.resolve())
+        path = root / "atb.toml"
+        if path.exists():
+            original = path.read_bytes()
+            text = original.decode("utf-8")
+            existing = read_config(path)
+        else:
+            original = None
+            text = DEFAULT_CONFIG.read_text(encoding="utf-8")
+            existing = read_config(DEFAULT_CONFIG)
+        _validate_config(existing, path)
+        if args.yes:
+            checks, harnesses, skills, phase_skills, disabled = _requested(args)
+        else:
+            if any((args.check, args.harness, args.skill, args.phase_skill, args.disable_skill)):
+                parser.error("--yes is required when passing configuration options")
+            try:
+                checks, harnesses, skills, phase_skills = _interactive(existing)
+            except EOFError:
+                print("Cancelled; no files changed.")
+                return 0
+            disabled = set()
+        for key, value in checks.items():
+            if key not in ("test", "lint", "typecheck", "build") or not value.strip():
+                raise ValueError(f"Invalid check {key!r}")
+        for phase, harness in harnesses.items():
+            if phase not in PHASES or harness not in HARNESS:
+                raise ValueError(f"Unsupported harness assignment {phase}={harness}")
+        merged_skills = dict(existing.get("skills", {}))
+        for name, source in skills.items():
+            if not name.replace("_", "").replace("-", "").isalnum():
+                raise ValueError(f"Invalid skill name {name!r}")
+            if source != "false" and (not source.lower().endswith(".md") and "://" not in source):
+                raise ValueError(f"Skill source must be a Markdown path or HTTPS URL: {source}")
+            if "://" in source:
+                validate_url(source)
+            merged_skills[name] = False if source == "false" else source
+        merged_phase = {key: list(value) for key, value in existing.get("phase_skills", {}).items()}
+        for phase, names in phase_skills.items():
+            if phase not in PHASES or len(names) != len(set(names)) or any(name not in merged_skills for name in names):
+                raise ValueError(f"Invalid skill selection for phase {phase!r}")
+            merged_phase[phase] = names
+        for item in disabled:
+            phase, name = parse_pair(item, "--disable-skill")
+            if phase not in PHASES:
+                raise ValueError(f"Unknown phase {phase!r}")
+            merged_phase[phase] = [skill for skill in merged_phase.get(phase, []) if skill != name]
+        expected = dict(existing)
+        if "checks" in existing or checks:
+            expected["checks"] = {**existing.get("checks", {}), **checks}
+        if "harnesses" in existing or harnesses:
+            expected["harnesses"] = {**existing.get("harnesses", {}), **harnesses}
+        if "skills" in existing or skills:
+            expected["skills"] = merged_skills
+        if "phase_skills" in existing or phase_skills or disabled:
+            expected["phase_skills"] = merged_phase
+        _validate_config(expected, path)
+        updated = text
+        for table, values in (("checks", checks), ("harnesses", harnesses), ("skills", skills)):
+            for key, value in values.items():
+                updated = set_value(updated, table, key, value if table != "skills" else merged_skills[key])
+        for phase, names in merged_phase.items():
+            if phase in phase_skills or any(item.split("=", 1)[0] == phase for item in disabled):
+                updated = set_value(updated, "phase_skills", phase, names)
+        try:
+            import tomllib
+            actual = tomllib.loads(updated)
+        except (ImportError, ValueError) as error:
+            raise ValueError(f"Proposed TOML is invalid: {error}") from error
+        if actual != expected:
+            raise ValueError("Proposed TOML would alter or drop existing configuration; no changes written")
+        if original is not None and updated.encode("utf-8") == original:
+            print(f"No changes: {path}")
+            return 0
+        print(f"Proposed changes to {path}:")
+        before = [] if original is None else text.splitlines(keepends=True)
+        after = updated.splitlines(keepends=True)
+        print("".join(difflib.unified_diff(before, after,
+              fromfile="/dev/null" if original is None else "atb.toml",
+              tofile=str(path) if original is None else "atb.toml (proposed)")), end="")
+        if not args.yes and input("Write this configuration? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Cancelled; no files changed.")
+            return 0
+        current = path.read_bytes() if path.exists() else None
+        if current != original:
+            raise ValueError(f"{path} changed while initialization was in progress; no changes written")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
+        fd, temp_name = tempfile.mkstemp(prefix=".atb.toml.", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as output:
+                output.write(updated)
+                output.flush()
+                os.fsync(output.fileno())
+            os.chmod(temp_name, mode)
+            current = path.read_bytes() if path.exists() else None
+            if current != original:
+                raise ValueError(f"{path} changed while initialization was in progress; no changes written")
+            os.replace(temp_name, path)
+        finally:
+            if os.path.exists(temp_name):
+                os.unlink(temp_name)
+        print(f"Initialized {path}")
+        return 0
+    except EOFError:
+        print("Cancelled; no files changed.")
+        return 0
+    except KeyboardInterrupt:
+        print("Cancelled; no files changed.")
+        return 130
+    except (OSError, UnicodeError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(2, f"atb init: {error}\n")
