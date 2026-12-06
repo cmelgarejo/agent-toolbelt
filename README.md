@@ -130,6 +130,70 @@ atb pr "$RUN" --publish
 
 Review the preview before adding `--publish`. Publication requires Git push access to the GitHub `origin` and an authenticated `gh` CLI. It creates one commit on the isolated branch, pushes that branch, and opens a draft PR. The default target is `main`. Use `--base` to choose another branch. Repeating the same publication returns the existing PR URL.
 
+### Coordinate multiple PRs for a feature
+
+Use one saved SDLC run and worktree per subtask. Start independent subtasks
+concurrently from the target branch. Start dependent work from a revision
+that includes the prerequisite merges. Each run can publish its own draft
+with `atb pr RUN --base main --publish` after testing and review. For example,
+from the committed target revision, run these in separate terminals:
+
+```sh
+atb sdlc "Implement the feature API" --worktree --check 'python3 -B -m unittest'
+atb sdlc "Document the feature configuration" --worktree --check 'python3 -B -m unittest'
+```
+
+Keep the feature plan in a JSON manifest. A task can start with no PR
+registered. After review, record its PR number and full reviewed head SHA
+(`gh pr view NUMBER --json headRefOid --jq .headRefOid`). For example:
+
+```json
+{
+  "base": "main",
+  "check": "python3 -B -m unittest",
+  "tasks": {
+    "api": {"pr": 42, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    "docs": {},
+    "ui": {"depends_on": ["api"]}
+  }
+}
+```
+
+```sh
+atb feature status feature.json
+atb feature integrate feature.json
+```
+
+The manifest records the dependency plan. GitHub supplies current PR state,
+so the same command can resume after a partial integration. `status` reports
+which tasks can start, which are blocked, and which registered PRs are ready.
+Operate from a checkout with a GitHub `origin` and an authenticated `gh`.
+Register PRs from the same repository and target branch. Mark ATB drafts ready
+for review in GitHub and satisfy repository review and branch rules.
+
+Use the PR page to confirm the reviewed head and target branch before
+merging. ATB coordinates the merge order and observes completed merges.
+GitHub's merge API can pin the PR head, while the base branch can still
+change between an eligibility check and the merge request. The feature
+commands leave the merge action to the operator in GitHub.
+
+An eligible PR must be open and clean in GitHub, and its reviewed head
+must include its prerequisite merge commits. ATB also checks that those
+merges still belong to the current target history before unblocking any
+dependents. If a head changes, that task and its dependents stay blocked
+while independent tasks can still be evaluated. Review the new head
+before updating the manifest. An out-of-order merge blocks the affected
+task and its dependents. Rerun after resolving conflicts or when a
+pending merge is confirmed. Status identifies the target SHA it evaluated.
+If the branch moves while ATB gathers status, rerun to get a new report.
+
+After every planned PR is merged, ATB uses GitHub ancestry to verify that
+the target revision contains all merge commits. It runs the manifest's
+check in a temporary detached worktree at that same SHA, including from a
+shallow clone. A failed check or an incomplete feature
+returns exit code 1. If the target changes during the check, rerun on the
+new tip. Keep the manifest and command output with the feature handoff.
+
 ### Review an open pull request
 
 ```sh
