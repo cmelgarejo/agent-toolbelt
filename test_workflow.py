@@ -198,6 +198,7 @@ print(answer)
                          ["Researcher", "Developer", "QA"])
         for item in projection["executions"]:
             self.assertTrue(item["execution_id"])
+            self.assertEqual(item["execution_id"], item["subject_id"])
             self.assertEqual(item["parent_id"], None)
             self.assertEqual(item["status"], "accepted")
             self.assertEqual(item["work_id"], f"{self.run_id}/{item['phase']}")
@@ -217,7 +218,7 @@ print(answer)
             {"id": 1, "type": "attempt_started", "invocation": "a", "attempt": "w",
              "phase": "implement", "role": "builder", "harness": "pi", "parent_id": None},
             {"id": 2, "type": "attempt_started", "invocation": "b", "attempt": "w",
-             "phase": "implement", "role": "reviewer", "harness": "codex"},
+             "phase": "implement", "role": "reviewer", "harness": "codex", "parent_id": "a"},
             {"id": 3, "type": "attempt_finished", "invocation": "a", "outcome": "failed",
              "duration_ms": 12, "tokens": 20, "turns": None},
             {"id": 4, "type": "attempt_started", "invocation": "c", "attempt": "w",
@@ -226,17 +227,19 @@ print(answer)
              "duration_ms": 8, "tokens": None, "turns": 1},
             {"id": 6, "type": "attempt_started", "attempt": "legacy", "phase": "plan"},
         ]
-        projected = project_agents(history)
-        self.assertEqual(project_agents(history), projected)
+        projected = project_agents(history, "run")
+        self.assertEqual(project_agents(history, "run"), projected)
         by_id = {item["execution_id"]: item for item in projected["executions"]}
         self.assertEqual(by_id["a"]["status"], "failed")
         self.assertEqual(by_id["c"]["status"], "accepted")
         self.assertEqual(by_id["b"]["status"], "running")
         self.assertEqual(by_id["b"]["role"], "reviewer")
         self.assertEqual(by_id["b"]["harness"], "codex")
-        self.assertIsNone(by_id["b"]["parent_id"])
+        self.assertEqual(by_id["b"]["parent_id"], "a")
+        self.assertIsNone(by_id["legacy:6"]["subject_id"])
         self.assertEqual(by_id["legacy:6"]["status"], "running")
         self.assertEqual(by_id["legacy:6"]["liveness"], "unknown")
+        self.assertEqual(by_id["a"]["work_id"], "run/implement")
         self.assertEqual(by_id["a"]["work_id"], by_id["c"]["work_id"])
         self.assertNotEqual(by_id["a"]["execution_id"], by_id["c"]["execution_id"])
 

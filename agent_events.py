@@ -2,6 +2,7 @@
 
 
 ROLE_BY_PHASE = {
+    "prompt": "Assistant",
     "explore": "Researcher",
     "plan": "Planner",
     "design": "Designer",
@@ -29,6 +30,7 @@ def project_agents(history, run_id=None):
             invocation = f"legacy:{event.get('id', len(executions))}"
         item = executions.setdefault(invocation, {
             "execution_id": invocation,
+            "subject_id": event.get("subject_id"),
             "attempt_id": event.get("attempt_id", event.get("attempt")),
             "work_id": event.get("work_id") or (f"{run_id}/{event.get('phase')}"
                                                     if run_id and event.get("phase") else None),
@@ -45,6 +47,8 @@ def project_agents(history, run_id=None):
             "finished_event_id": None,
             "finished_at": None,
         })
+        if event.get("subject_id") is not None:
+            item["subject_id"] = event["subject_id"]
         if event.get("parent_id") is not None:
             item["parent_id"] = event["parent_id"]
         if event.get("role"):
