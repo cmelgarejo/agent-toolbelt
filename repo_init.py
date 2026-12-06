@@ -145,6 +145,8 @@ def _interactive(existing):
     print("Available skills:", ", ".join(existing.get("skills", {})) or "none configured")
     if input("Customize other checks, harnesses or skills? [y/N] ").strip().lower() not in ("y", "yes"):
         return checks, {}, {}, {}
+    print("Next: lint, typecheck and build commands; harness for each phase; "
+          "then skills to add and phase assignments. Press Enter at any prompt to skip it.")
     for key, label in (("lint", "Lint command"),
                        ("typecheck", "Typecheck command"), ("build", "Build command")):
         answer = input(f"{label} [{current.get(key, '')}]: ").strip()

@@ -83,6 +83,15 @@ class RepoInitTest(unittest.TestCase):
         self.assertFalse((self.repo / "atb.toml").exists())
         self.assertIn("Cancelled", output.getvalue())
 
+    def test_interactive_explains_remaining_configuration_prompts(self):
+        answers = iter(["", "y", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""])
+        output = io.StringIO()
+        with patch("builtins.input", side_effect=lambda _prompt: next(answers)), contextlib.redirect_stdout(output):
+            self.assertEqual(run_init(["--repo", str(self.repo)]), 0)
+        self.assertIn("Next: lint, typecheck and build commands", output.getvalue())
+        self.assertIn("then skills to add and phase assignments", output.getvalue())
+        self.assertIn("Press Enter at any prompt to skip it", output.getvalue())
+
     def test_interactive_phase_assignment_from_the_catalog(self):
         def answer(prompt):
             if prompt.startswith(("Customize", "Write this")):
