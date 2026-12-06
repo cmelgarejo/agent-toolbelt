@@ -2,8 +2,9 @@
 import argparse
 import sys
 from pathlib import Path
+from atb_resources import resource_root
 
-ROOT = Path(__file__).resolve().parent
+ROOT = resource_root()
 PHASES = ("explore", "implement", "verify")
 
 
