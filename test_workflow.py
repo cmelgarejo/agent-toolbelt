@@ -64,9 +64,18 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(fail["before"]["revision"], git("rev-parse", "HEAD"))
         self.assertEqual(self.cli("status", self.run_id, "--log", str(fail["log"])), "expected ready")
         self.assertIn("expected ready", self.cli("resume", self.run_id))
+        failed = json.loads(self.cli("status", self.run_id, "--handoff"))
+        self.assertEqual(failed["phase"], "implement")
+        self.assertFalse(failed["checks"][0]["passed"])
+        self.assertEqual(failed["checks"][0]["log"], fail["log"])
+        self.assertNotIn("output_tail", failed["checks"][0])
         self.cli("resume", self.run_id, "--result", self.file, code=2)
         (self.repo / "answer").write_text("ready\n")
         self.submit("Corrected answer")
+        repaired = json.loads(self.cli("status", self.run_id, "--handoff"))
+        self.assertEqual(repaired["checks"], [])
+        self.assertNotIn("verify", [item["phase"] for item in repaired["handoffs"]])
+        self.assertNotIn("expected ready", self.cli("resume", self.run_id).split("Verification command:")[0])
         self.assertEqual(self.submit("Reviewed correction"), "completed")
         events = list(map(json.loads, self.cli("status", self.run_id, "--events").splitlines()))
         self.assertEqual(events[-1]["exit_code"], 0)
@@ -99,6 +108,7 @@ phase = result["attempt"].rsplit("/", 1)[-1]
 mode = Path(sys.argv[0]).with_name("mode").read_text()
 if mode == "skills":
     if phase == "implement":
+        result["applied_skills"] = {"caveman": "Condensed handoff"}
         assert prompt.index("UX skill instructions") < prompt.index("Concise skill instructions")
     else:
         assert "UX skill instructions" not in prompt
@@ -277,6 +287,28 @@ print(answer)
             [],
         ])
 
+        metrics = json.loads(self.cli("status", self.run_id))["phase_metrics"]
+        self.assertEqual(metrics["implement"]["loaded_skills"], {"impeccable": 1, "caveman": 1})
+        self.assertEqual(metrics["implement"]["applied_skills"], {"caveman": 1})
+        self.assertEqual(metrics["implement"]["skill_application_reports"], 1)
+        self.assertIsNone(metrics["implement"]["turns"])
+        self.assertEqual(metrics["verify"]["turns"], {"pi_assistant_messages": 1})
+        self.assertEqual(metrics["verify"]["turn_reports"], 1)
+
+    def test_skill_claim_and_turn_boundaries(self):
+        from workflow import HANDOFF_FIELDS, handoff_details
+        from harness_metrics import reported_turns
+        result = dict(schema_version=1, **HANDOFF_FIELDS["plan"], applied_skills={"missing": "Used"})
+        with self.assertRaisesRegex(ValueError, "outside this assignment"):
+            handoff_details(result, "plan", [])
+        result["applied_skills"] = {}
+        self.assertEqual(handoff_details(result, "plan", [])["applied_skills"], {})
+        stream = '\n'.join(json.dumps({"type": kind}) for kind in
+                           ("turn.started", "turn.completed", "turn.started", "turn.completed"))
+        self.assertEqual(reported_turns("codex", stream), {"codex_completed_turns": 2})
+        self.assertIsNone(reported_turns("codex", ""))
+        self.assertIsNone(reported_turns("agy", stream))
+
     @unittest.skipUnless(sys.version_info >= (3, 11), "atb.toml requires tomllib")
     def test_invalid_skill_configuration_leaves_phase_pending(self):
         self.prepare_automated_run()
@@ -348,6 +380,7 @@ else:
         self.run_id = self.stderr.splitlines()[0].removeprefix("Run ")
         plan = json.loads(self.cli("status", self.run_id))["pending_approval"]
         self.assertEqual(plan["phase"], "plan")
+        self.assertEqual(json.loads(self.cli("status", self.run_id, "--handoff"))["pending_approval"], plan)
         self.assertIn("approve", self.cli("report", self.run_id))
         self.cli("resume", self.run_id, "--harness", "opencode", code=3)
         self.cli("approve", self.run_id, "--log", str(plan["log"] + 50), code=2)
@@ -366,6 +399,10 @@ else:
         self.assertEqual(self.cli("resume", self.run_id).splitlines(),
                          ["test", "review", "document", "completed"])
         self.assertEqual((self.repo / "answer").read_text(), "ready\n")
+        snapshot = json.loads(self.cli("status", self.run_id, "--handoff"))
+        self.assertEqual(snapshot["human_review"], ["plan", "design"])
+        self.assertEqual([grant["log"] for grant in snapshot["approvals"]], [plan["log"], design["log"]])
+        self.assertIsNone(snapshot["pending_approval"])
         self.assertEqual([e["phase"] for e in self.events() if e["type"] == "approval_granted"],
                          ["plan", "design"])
 
@@ -397,6 +434,11 @@ else:
         self.assertEqual(self.cli("resume", self.run_id).splitlines(), ["test", "completed"])
         start = self.events()[0]
         self.assertEqual(start["source"], plan_id)
+        snapshot = json.loads(self.cli("status", self.run_id, "--handoff"))
+        self.assertIsNone(snapshot["attempt"])
+        inherited = snapshot["handoffs"][0]
+        self.assertEqual(inherited["source_run"], plan_id)
+        self.assertIn("agy handled plan", self.cli("status", plan_id, "--log", str(inherited["log"])))
         self.assertEqual(start["recipe"]["phases"], ["implement", "test"])
 
     def test_review_repairs_are_bounded(self):
@@ -411,6 +453,19 @@ else:
         self.assertEqual(events[-1]["outcome"], "verification_rejected")
         self.mode.write_text("normal")
         self.assertEqual(self.cli("resume", self.run_id).splitlines(), ["review", "completed"])
+
+    def test_partial_quality_retry_retires_unrun_checks(self):
+        (self.repo / "atb.toml").write_text(
+            '[checks]\nlint = "if test -f retry; then touch modified; fi"\n'
+            'typecheck = "true"\nbuild = "false"\n')
+        self.cli("workflow", "quality", "Run checks", code=1)
+        self.run_id = self.stderr.splitlines()[0].removeprefix("Run ")
+        (self.repo / "retry").touch()
+        self.cli("resume", self.run_id, code=1)
+        snapshot = json.loads(self.cli("status", self.run_id, "--handoff"))
+        self.assertEqual([(e["check"], e["passed"]) for e in snapshot["checks"]], [("lint", False)])
+        self.assertEqual([e["check"] for e in self.events() if e["type"] == "checked"],
+                         ["lint", "typecheck", "build", "lint"])
 
     def test_quality_runs_named_checks_without_an_agent(self):
         (self.repo / "atb.toml").write_text('[checks]\nlint = "true"\ntypecheck = "false"\nbuild = "true"\n')

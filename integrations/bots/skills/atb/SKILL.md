@@ -1,6 +1,6 @@
 ---
 name: atb
-description: Run a software change or a requested software factory sprint through Agent Toolbelt, with role-based handoffs, acceptance evidence, and optional human approval.
+description: Run Agent Toolbelt's SDLC or software factory with scoped roles, measurable time, tokens and turns, acceptance evidence, and optional human approval.
 ---
 
 # Agent Toolbelt development workflow
@@ -28,8 +28,9 @@ identity in its handoff.
 
 Give each delegate the task reference, role, specific assignment, authorized
 workspace and paths, access limits, current proposal versions and approvals,
-relevant handoff and skills, and expected deliverable and evidence. Restrict
-planning, design, and review to inspection. Keep documentation in the
+relevant handoff and skills, and expected deliverable and evidence. Ask the
+delegate to return the phase metrics with its handoff. Restrict planning,
+design, and review to inspection. Keep documentation in the
 handoff unless project documentation edits are in scope.
 
 Dispatch a phase only after its prerequisites are met. While HIL approval is
@@ -119,7 +120,6 @@ result and the status of independent verification and write isolation.
 Save the active sprint, pending work, approval versions, and next phase in
 the handoff. On reentry, verify the saved state against the workspace and
 check outstanding delegates before dispatching further work.
-Record elapsed time, tokens, and cost when the host reports them.
 For an authorized release, check required workspace permissions, approvals,
 the full suite, security scans, and accessibility checks as agreed in the
 release plan. Record their results against the release revision.
@@ -154,9 +154,12 @@ Include the split and integration check in the versioned plan when HIL is on.
 
 ## Use ATB's companion skills
 
-Check the host's installed skills at intake. Load and pass along the relevant
-instructions before assigning or running a phase. These are ATB's defaults,
-adapted to the bot's SDLC phases.
+Check installed skill names and descriptions at intake. Honor user and
+project requirements. Load an optional skill when it supplies a method or
+tool the current phase needs. Keep its version or source with the handoff.
+Reuse an unchanged skill when its instructions are already in context.
+Give delegates the relevant instruction and skill reference so they can
+load what their assignment needs. These are ATB's companion skills.
 
 - **Pstack (Poteto Mode, catalog name `poteto-mode`)** supports exploration
   in Plan and evidence-based verification in Test and Review.
@@ -168,12 +171,25 @@ adapted to the bot's SDLC phases.
   when the task changes a user interface.
   [ATB-pinned source](https://github.com/pbakaus/impeccable/tree/85d0df9e210df6e5f88db32fd44657a2e34ce9f8/.agents/skills/impeccable)
 
-If a relevant skill is missing, offer to help install it with the host's
-supported mechanism. Ask the user to enable or install it when the host
-requires user action. Use its pinned source and include any companion files
-and dependent skills it needs. If installation is unavailable or the user
-declines, continue with the SDLC steps here and record the missing skill.
-Skill installation and host permissions are separate from task HIL.
+If a required skill is missing, offer installation help using the host's
+mechanism and pinned source, including required companion files. Ask the
+user to act only when their action is needed for the task. An unavailable
+optional skill can be recorded in the handoff while the phase proceeds
+with the host's tools.
+
+## Keep the run efficient
+
+- Use commands for repeatable checks once inputs and expected outcomes
+  are known. Reserve model turns for judgment, implementation, and review.
+- Carry a compact handoff with the current scope, revision, decisions, and
+  links to evidence. Reuse valid work and evidence when the code revision,
+  criteria, suite, and relevant environment match and the gate allows it.
+  Verify a repaired revision with its required checks.
+- Delegate where independence is required or where parallel work or a
+  specialist has a clear benefit. Give each delegate a bounded assignment.
+  Run ready phases without extra conversational turns when approvals are
+  off. Bundle questions that block progress and use the existing handoffs
+  for updates. Preserve requested approvals and required quality gates.
 
 ## Plan
 
@@ -255,18 +271,90 @@ suggested steps. Use relevant issue links and omit private paths, credentials,
 and raw logs. For a feature split across PRs, include dependencies and the
 integration check in the orchestrator's handoff.
 
+## Measure each phase
+
+For the SDLC and the factory workflow, open a metrics record when a phase
+starts. Key it by task or sprint and subtask, phase, and attempt. Record the
+executor or delegate and any run or turn ID the host exposes. Finish the same
+record in the handoff when the attempt completes, fails, or is interrupted.
+Keep repair attempts and their results. Preserve these records when resuming.
+
+- **Time.** Prefer the host's execution duration. Otherwise measure the
+  interval with observed start and end timestamps from the same clock. Record
+  elapsed milliseconds and the source or resolution. Label a measurement
+  from dispatch to receipt as such. Close the measured interval before an
+  approval pause and keep the wait separate. If a boundary is missing,
+  record the duration as unavailable.
+- **Tokens.** Record provider-reported input, output, cached input, and
+  total when available. Keep cached input as a breakdown where it is
+  included in input. Attribute a turn report to a phase only when that
+  turn belongs entirely to the phase. Keep shared usage when running
+  several phases together saves turns. A delta from
+  cumulative usage is usable only when both readings cover the same
+  counter and exclusively the work being measured. A thread total spanning
+  several phases can be reported separately as unallocated. Collect
+  delegated usage from the delegate's run and count each usage record once.
+  Record cost only when the host reports it with the same scope and a currency.
+- **Turns and skills.** Record attributable bot turns, delegated runs,
+  and user interventions separately. Count a turn spanning multiple
+  phases once as shared work. List skills loaded and skills applied,
+  with source or version and what each applied skill contributed.
+  Keep token and time counts at the phase level unless the host reports
+  usage for a specific skill.
+- **Coverage.** Mark unavailable fields explicitly. Use zero only when
+  observed or when the host confirms the phase ran without model calls.
+  Use measurements in the report regardless of whether metrics are complete.
+
+In the final handoff, summarize each phase with its attempt count, observed
+elapsed time, reported tokens, turns, applied skills, and coverage. Sum
+comparable measurements across attempts and label sums with missing
+attempts as partial. Leave unrun phases marked as skipped or pending.
+Overlapping delegates have their own elapsed times. Their sum is
+accumulated work, while total run elapsed time is measured separately if
+available. When comparing runs for efficiency, hold the task, acceptance
+checks, model settings, and relevant runtime conditions constant. Compare
+tokens, turns, and time alongside the verified outcomes.
+
 ## Handoff and resume
 
-After each phase, record the task reference, workspace, current phase and
-status, decisions, evidence, and next step. Include the current plan and
-design versions, their approval states, and references to earlier versions.
-Keep the full proposal history and approval evidence in host-provided
-persistent storage when available. Keep bookkeeping outside the project
-files unless the user authorized it there. With chat alone, return a
-self-contained resume summary with the current proposals, approval evidence,
-and the location or chat history of previous versions. The user can provide
-that summary in a later turn.
+Exchange one compact JSON object per assignment result. The delegate returns
+a proposed handoff. The orchestrator owns validation, approvals, publication,
+and the next dispatch. Use this version 1 example as the wire format.
 
-When resuming, restore the handoff and check the workspace and approvals
-before taking action. If a required approval or proposal cannot be verified,
-ask for the missing record or present the proposal for approval again.
+```json
+{"schema_version":1,"task":"checkout","scope":"sprint-1/form","phase":"test","attempt":2,"role":"QA","actor":"qa-1","revision":"app-v2","status":"pass","criteria":["AC-01","AC-02"],"evidence":["qa/results-2"],"summary":"Both acceptance cases passed.","approvals":[],"metrics":{"elapsed_ms":940,"time_source":"host","tokens":null,"turns":null,"delegated_runs":0,"user_interventions":0,"skills_loaded":[],"skills_applied":[]},"next_phase":"review"}
+```
+
+Use stable task and scope IDs, a positive attempt number per phase and scope,
+and exact commit or snapshot references when checking a revision. Use
+`pass`, `fail`, `pending`, or `awaiting_approval` for status. Reference the
+current criteria, proposal versions, approval messages, and evidence by ID.
+For QA, the evidence must resolve to each criterion's result, spec, suite,
+and app revision. Use null for missing measurements and inapplicable
+revisions or next phases. Scope shared usage to its own host turn ID.
+Include skill source or fingerprint and a short contribution for applied
+skills. Keep full logs and skill instructions at their referenced locations.
+
+Before advancing, parse the object and check its version, required fields,
+types, assignment identity, attempt, revision, evidence, and active gates.
+Check that the proposed transition is allowed from the saved state. Accept
+a duplicate delivery of the same validated result once. Keep stale attempts
+as history. Hold a conflicting delivery or missing evidence for reconciliation.
+A failed phase goes to its repair owner. An unresolved gate stays pending.
+Record whether validation used a host tool or the orchestrator's own check.
+
+When the host has durable storage, the orchestrator is the single writer
+of a JSONL journal outside the project. Append one object per accepted
+event with an event ID, task, scope, phase, attempt, kind, and the handoff or
+its durable reference. Journal approvals and dispatches as well as results.
+After interruption, reconcile the latest checkpoint with the journal,
+workspace and outstanding delegates before dispatching. Give the next
+delegate only its assignment, current handoff, relevant instructions and
+resolvable evidence references. Keep the full journal for audit.
+
+With chat alone, use the same JSON handoff and keep a resume checkpoint
+with workspace, current plan/design, HIL settings, approval references,
+pending work, and last accepted attempt. Inline any essential evidence the
+next delegate cannot access. Keep operator-facing updates in plain language.
+When resuming, verify workspace state and approvals before acting. Ask
+for a missing required approval or present the proposal again.

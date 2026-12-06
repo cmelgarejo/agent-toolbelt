@@ -21,7 +21,7 @@ from publication import run_pr
 from pr_review import run_pr_review
 from office_watch import watch_office
 from workflow_watch import watch_snapshot
-from harness_metrics import pi_answer, token_counts
+from harness_metrics import pi_answer, reported_turns, token_counts
 from run_worktree import isolated_checkout
 from recipes import AGENT_PHASES, COMMAND_PHASES, QUALITY_CHECKS, RECIPES, resolve_recipe
 from skill_config import load_phase_skills, read_config
@@ -88,8 +88,10 @@ def run(render):
             inputs.add_argument("--harness", choices=HARNESSES,
                                 help="Run one phase and submit its structured handoff")
         else:
-            sub.add_argument("--events", action="store_true")
-            sub.add_argument("--log", type=int)
+            view = sub.add_mutually_exclusive_group()
+            view.add_argument("--events", action="store_true")
+            view.add_argument("--log", type=int)
+            view.add_argument("--handoff", action="store_true", help="Show compact JSON for the current phase")
     approve = commands.add_parser("approve", help="Approve the pending plan or design handoff")
     approve.add_argument("id")
     approve.add_argument("--log", type=int, required=True, help="ID of the handoff you reviewed")
@@ -194,6 +196,8 @@ def run(render):
             """)
             if args.action == "runs":
                 return list_runs(db, args)
+            if args.action == "status":
+                db.execute("BEGIN")
             if args.action in ("start", "approve") or getattr(args, "result", None):
                 db.execute("BEGIN IMMEDIATE")
             if args.action in ("workflow", "sdlc"):
@@ -272,21 +276,31 @@ def project_harnesses(repo, args, recipe):
             for phase in HANDOFF_FIELDS}
 
 
-def handoff_details(result, phase):
+def handoff_details(result, phase, skills=None):
     fields = HANDOFF_FIELDS[phase]
     if "schema_version" not in result:
-        if phase == "document" or ((fields.keys() | {"pr"}) - {"verdict"}) & result.keys():
+        if phase == "document" or ((fields.keys() | {"pr", "applied_skills"}) - {"verdict"}) & result.keys():
             raise ValueError("Structured handoffs require schema_version 1")
         return {}
     version = result["schema_version"]
     if type(version) is not int or version != 1:
         raise ValueError("Unsupported schema_version; expected 1")
-    unknown = result.keys() - fields.keys() - {"schema_version", "attempt", "summary", "transcript"}
+    unknown = result.keys() - fields.keys() - {"schema_version", "attempt", "summary", "transcript", "applied_skills"}
     if phase == "document":
         unknown -= {"pr"}
     if unknown:
         raise ValueError("Unexpected handoff fields: " + ", ".join(sorted(unknown)))
     details = {}
+    if "applied_skills" in result:
+        applied = result["applied_skills"]
+        if not isinstance(applied, dict) or any(
+            not name.strip() or not name.isprintable() or not isinstance(note, str) or not note.strip() or len(note) > 300
+            for name, note in applied.items()
+        ):
+            raise ValueError("applied_skills must map skill names to short contribution notes")
+        if skills is not None and applied.keys() - {skill.name for skill in skills}:
+            raise ValueError("applied_skills contains a skill outside this assignment")
+        details["applied_skills"] = applied
     if "transcript" in result and not isinstance(result["transcript"], str):
         raise ValueError("transcript must be a string")
     for name, example in fields.items():
@@ -315,13 +329,64 @@ def handoff_details(result, phase):
     return {"schema_version": version, **details}
 
 
-def handoff_context(history):
+def handoff_snapshot(row, history, *, for_prompt=False):
     latest = {}
+    checks = {}
+    approvals = {}
+    inherited = history[0].get("plan")
+    if inherited:
+        latest["plan"] = {**inherited, "source_run": history[0]["source"]}
+    previous_phase = "plan" if inherited else None
     for entry in history:
-        if entry["type"] == "handoff":
+        kind = entry["type"]
+        if kind == "handoff":
+            previous_phase = entry["phase"]
+            if entry["phase"] == "implement":
+                checks.clear()
+                for phase in ("verify", "review", "document"):
+                    latest.pop(phase, None)
             latest[entry["phase"]] = entry
-    return [{key: entry[key] for key in ("phase", "summary", "details", "log") if key in entry}
-            for entry in (latest[phase] for phase in HANDOFF_FIELDS if phase in latest)]
+        elif kind == "approval_granted":
+            approvals[entry["phase"]] = {k: entry[k] for k in ("id", "phase", "attempt", "log")}
+        elif kind in ("checked", "verified"):
+            check_phase = entry.get("phase", "verify")
+            phase_checks = checks.setdefault(check_phase, [])
+            if phase_checks and phase_checks[-1].get("attempt") != entry.get("attempt"):
+                phase_checks.clear()
+            phase_checks.append(entry)
+    detailed_phases = {previous_phase}
+    if row["phase"] in ("implement", "verify", "review", "document"):
+        detailed_phases.update(("plan", "design", "implement"))
+    evidence = []
+    for entry in latest.values():
+        item = {k: entry[k] for k in ("phase", "attempt", "summary", "log", "source_run") if k in entry}
+        # A linked plan in an older database may have no retrievable log ID.
+        include_details = for_prompt and entry["phase"] in detailed_phases
+        if "details" in entry and (include_details or "log" not in item):
+            item["details"] = entry["details"]
+        evidence.append(item)
+    results = []
+    for entry in (check for phase_checks in checks.values() for check in phase_checks):
+        passed = (entry["passed"] if entry["type"] == "checked" else
+                  entry["exit_code"] == 0 and entry["verdict"] == "pass" and entry["before"] == entry["after"])
+        item = {k: entry[k] for k in ("check", "phase", "attempt", "log", "exit_code", "after") if k in entry}
+        item["passed"] = passed
+        if for_prompt and not passed:
+            item.update({k: entry[k] for k in ("command", "output_tail") if k in entry})
+        results.append(item)
+    phase = row["phase"]
+    recipe = history[0].get("recipe") or {}
+    snapshot = dict(
+        schema_version=1, task=row["id"], phase=phase,
+        attempt=None if phase == "completed" else f"{row['id']}/{row['turn']}/{phase}",
+        human_review=recipe.get("human_review", []), pending_approval=pending_approval(history),
+        approvals=[grant for phase, grant in approvals.items() if latest.get(phase, {}).get("log") == grant["log"]],
+        handoffs=evidence, checks=results,
+    )
+    if not for_prompt:
+        snapshot.update(request=row["request"], workspace=row["repo"], criteria=json.loads(row["criteria"]),
+                        last_event=history[-1]["type"], diagnostic=history[-1].get("diagnostic"))
+    return snapshot
 
 
 def opencode_answer(stdout):
@@ -380,6 +445,7 @@ def launch_harness(name, prompt, repo, phase, metrics=None, diff_only=False):
                                  stderr=subprocess.PIPE if name == "pi" else None, check=False)
         if metrics is not None:
             metrics["tokens"] = token_counts(name, process.stdout)
+            metrics["turns"] = reported_turns(name, process.stdout)
         if process.returncode != 0:
             diagnostic = f"{name} exited with code {process.returncode}"
             if name == "pi" and process.stderr:
@@ -456,7 +522,7 @@ def create_recipe_run(db, args, home, resources):
     db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,1)",
                (task, request, json.dumps(criteria), str(repo), json.dumps(initial),
                 recipe["commands"].get("test", ""), False, recipe["phases"][0]))
-    context = {key: plan[key] for key in ("phase", "summary", "details")} if plan else None
+    context = {key: plan[key] for key in ("phase", "summary", "details", "log") if key in plan} if plan else None
     event(db, task, "started", baseline=initial, recipe=recipe, source=args.source, plan=context,
           worktree=worktree)
     return task, worktree
@@ -493,12 +559,32 @@ def elapsed_ms(start):
 def phase_metrics(history):
     metrics = {}
     for entry in history:
-        if "duration_ms" not in entry or entry["type"] not in ("attempt_finished", "checked", "verified"):
+        kind = entry["type"]
+        measured = kind in ("attempt_finished", "checked", "verified") and "duration_ms" in entry
+        loaded = kind == "attempt_started" and "skills" in entry
+        applied = kind == "handoff" and "applied_skills" in entry.get("details", {})
+        if not (measured or loaded or applied):
             continue
-        phase = entry["phase"]
-        aggregate = metrics.setdefault(phase, {"duration_ms": 0, "executions": 0,
-                                               "token_reports": 0, "tokens": None})
-        aggregate["duration_ms"] += entry["duration_ms"]
+        aggregate = metrics.setdefault(entry["phase"], {
+            "duration_ms": None, "executions": 0, "token_reports": 0, "tokens": None, "turn_reports": 0, "turns": None,
+            "loaded_skills": {}, "applied_skills": {}, "skill_application_reports": 0})
+        if loaded:
+            for skill in entry["skills"]:
+                name = skill["name"]
+                aggregate["loaded_skills"][name] = aggregate["loaded_skills"].get(name, 0) + 1
+        if applied:
+            aggregate["skill_application_reports"] += 1
+            for name in entry["details"]["applied_skills"]:
+                aggregate["applied_skills"][name] = aggregate["applied_skills"].get(name, 0) + 1
+        if not measured:
+            continue
+        if entry.get("turns"):
+            aggregate["turn_reports"] += 1
+            turns = aggregate["turns"] or {}
+            for unit, count in entry["turns"].items():
+                turns[unit] = turns.get(unit, 0) + count
+            aggregate["turns"] = turns
+        aggregate["duration_ms"] = (aggregate["duration_ms"] or 0) + entry["duration_ms"]
         aggregate["executions"] += 1
         if entry.get("tokens") is not None:
             aggregate["token_reports"] += 1
@@ -684,6 +770,8 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
             if log is None:
                 raise ValueError("Unknown log")
             print(log[0])
+        elif args.handoff:
+            print(json.dumps(handoff_snapshot(row, history), separators=(",", ":")))
         elif args.events:
             for item in history:
                 print(json.dumps(dict(run=task, **item)))
@@ -745,7 +833,7 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
                   skills=[dict(name=skill.name, sha256=skill.sha256,
                                **{"url" if skill.source.startswith("https://") else "path": skill.source})
                           for skill in skills])
-        metrics = {"duration_ms": 0, "tokens": None}
+        metrics = {"duration_ms": 0, "tokens": None, "turns": None}
         try:
             repo = Path(row["repo"])
             before = snapshot(repo) if recipe and phase != "implement" else None
@@ -758,7 +846,7 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
             if before is not None and before != snapshot(repo):
                 raise ValueError(f"{phase} changed the checkout; inspect the changes before retrying")
             db.execute("BEGIN IMMEDIATE")
-            code = dispatch(db, args, render, home, raw=answer, expected_phase=phase)
+            code = dispatch(db, args, render, home, raw=answer, expected_phase=phase, skills=skills)
             outcome = "verification_rejected" if code else "accepted"
             diagnostic = "Verification failed. See the verified event for evidence." if code else None
             event(db, task, "attempt_finished", **attempt, **metrics, outcome=outcome, diagnostic=diagnostic)
@@ -784,31 +872,25 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
             for skill in skills:
                 print(f"\nProject skill {skill.name!r} ({skill.source}):")
                 print(skill.text)
-        context = handoff_context(history)
-        if history[0].get("plan") and not any(item["phase"] == "plan" for item in context):
-            context.insert(0, history[0]["plan"])
-        if context:
-            print("Previous phase evidence (JSON):", json.dumps(context))
+        context = handoff_snapshot(row, history, for_prompt=True)
+        if context["handoffs"] or context["checks"]:
+            print("Current phase evidence (JSON):", json.dumps(context, separators=(",", ":")))
         print("Criteria:", *json.loads(row["criteria"]), sep="\n- ")
         print("Repository:", row["repo"])
         if recipe:
             if recipe["commands"]:
                 print("Configured checks:", json.dumps(recipe["commands"]))
-            latest_checks = {entry["check"]: entry for entry in history if entry["type"] == "checked"}
-            if latest_checks:
-                print("Recorded checks (JSON):", json.dumps(list(latest_checks.values())))
         else:
             print("Verification command:", row["command"])
         if phase == "explore":
             print("Define a small verifiable slice." if row["new_project"] else
                   "Trace the affected entry point and record baseline behavior and test results.")
             print("Initial state:", row["baseline"])
-        last_handoff = next((entry for entry in reversed(history)
-                             if entry["type"] in ("handoff", "verified")), None)
         if phase == "implement":
             print("Inspect the current checkout for partial changes before editing.")
-            if last_handoff and last_handoff["type"] == "verified":
-                print("Previous check:", json.dumps(last_handoff))
+        if skills:
+            print('Optionally add "applied_skills" mapping each selected skill used to its contribution. '
+                  'Use {} when none contributed.')
         print("Return one JSON object without Markdown. Replace examples with evidence. "
               "Use empty arrays where there are no entries.")
         example = dict(schema_version=1, attempt=token, summary="concise findings", **HANDOFF_FIELDS[phase])
@@ -842,7 +924,7 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
     summary = result.get("summary")
     if not isinstance(summary, str) or not summary.strip() or len(summary) > 5000:
         raise ValueError("Provide a summary of 1 to 5000 characters")
-    details = handoff_details(result, phase)
+    details = handoff_details(result, phase, skills)
     if args.harness and not details:
         raise ValueError(f"{args.harness} must return a versioned handoff")
     verdict = result.get("verdict")
