@@ -317,17 +317,44 @@ tokens, turns, and time alongside the verified outcomes.
 
 ## Handoff and resume
 
-After each phase, record the task reference, workspace, current phase and
-status, decisions, evidence, metrics, and next step. Include the current
-plan and design versions, their approval states, and references to earlier
-versions.
-Keep the full proposal history and approval evidence in host-provided
-persistent storage when available. Keep bookkeeping outside the project
-files unless the user authorized it there. With chat alone, return a
-self-contained resume summary with the current proposals, approval evidence,
-and the location or chat history of previous versions. The user can provide
-that summary in a later turn.
+Exchange one compact JSON object per assignment result. The delegate returns
+a proposed handoff. The orchestrator owns validation, approvals, publication,
+and the next dispatch. Use this version 1 example as the wire format.
 
-When resuming, restore the handoff and check the workspace and approvals
-before taking action. If a required approval or proposal cannot be verified,
-ask for the missing record or present the proposal for approval again.
+```json
+{"schema_version":1,"task":"checkout","scope":"sprint-1/form","phase":"test","attempt":2,"role":"QA","actor":"qa-1","revision":"app-v2","status":"pass","criteria":["AC-01","AC-02"],"evidence":["qa/results-2"],"summary":"Both acceptance cases passed.","approvals":[],"metrics":{"elapsed_ms":940,"time_source":"host","tokens":null,"turns":null,"delegated_runs":0,"user_interventions":0,"skills_loaded":[],"skills_applied":[]},"next_phase":"review"}
+```
+
+Use stable task and scope IDs, a positive attempt number per phase and scope,
+and exact commit or snapshot references when checking a revision. Use
+`pass`, `fail`, `pending`, or `awaiting_approval` for status. Reference the
+current criteria, proposal versions, approval messages, and evidence by ID.
+For QA, the evidence must resolve to each criterion's result, spec, suite,
+and app revision. Use null for missing measurements and inapplicable
+revisions or next phases. Scope shared usage to its own host turn ID.
+Include skill source or fingerprint and a short contribution for applied
+skills. Keep full logs and skill instructions at their referenced locations.
+
+Before advancing, parse the object and check its version, required fields,
+types, assignment identity, attempt, revision, evidence, and active gates.
+Check that the proposed transition is allowed from the saved state. Accept
+a duplicate delivery of the same validated result once. Keep stale attempts
+as history. Hold a conflicting delivery or missing evidence for reconciliation.
+A failed phase goes to its repair owner. An unresolved gate stays pending.
+Record whether validation used a host tool or the orchestrator's own check.
+
+When the host has durable storage, the orchestrator is the single writer
+of a JSONL journal outside the project. Append one object per accepted
+event with an event ID, task, scope, phase, attempt, kind, and the handoff or
+its durable reference. Journal approvals and dispatches as well as results.
+After interruption, reconcile the latest checkpoint with the journal,
+workspace and outstanding delegates before dispatching. Give the next
+delegate only its assignment, current handoff, relevant instructions and
+resolvable evidence references. Keep the full journal for audit.
+
+With chat alone, use the same JSON handoff and keep a resume checkpoint
+with workspace, current plan/design, HIL settings, approval references,
+pending work, and last accepted attempt. Inline any essential evidence the
+next delegate cannot access. Keep operator-facing updates in plain language.
+When resuming, verify workspace state and approvals before acting. Ask
+for a missing required approval or present the proposal again.

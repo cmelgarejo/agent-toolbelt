@@ -37,14 +37,23 @@ def render_report(run, public=False):
 
     if run["phase_metrics"]:
         lines += ["", "## Phase metrics", "",
-                  "| Phase | Duration (ms) | Executions | Token reports | Reported tokens |",
-                  "|---|---:|---:|---:|---|"]
+                  "| Phase | Duration (ms) | Executions | Token reports | Reported tokens | Turn reports | Observed turns by provider unit |",
+                  "|---|---:|---:|---:|---|---:|---|"]
         for phase, metrics in run["phase_metrics"].items():
             tokens = ", ".join(f"{key}: {count}" for key, count in (metrics["tokens"] or {}).items())
+            duration = metrics["duration_ms"] if metrics["duration_ms"] is not None else "Unavailable"
+            turns = ", ".join(f"{key}: {count}" for key, count in (metrics["turns"] or {}).items())
             lines.append(
-                f"| `{phase}` | {metrics['duration_ms']} | {metrics['executions']} "
-                f"| {metrics['token_reports']} | {tokens or 'Unavailable'} |"
+                f"| `{phase}` | {duration} | {metrics['executions']} "
+                f"| {metrics['token_reports']} | {tokens or 'Unavailable'} | {metrics['turn_reports']} | {turns or 'Unavailable'} |"
             )
+
+        for phase, metrics in run["phase_metrics"].items():
+            if metrics["loaded_skills"] or metrics["skill_application_reports"]:
+                loaded = ", ".join(metrics["loaded_skills"]) or "none recorded"
+                applied = ", ".join(metrics["applied_skills"]) or "none reported"
+                lines.append(f"\n- **{phase}** skills included: {loaded}. Reported applied: {applied} "
+                             f"({metrics['skill_application_reports']} application reports).")
 
     events = run["history"]
     finished = {event["invocation"] for event in events if event["type"] == "attempt_finished"}

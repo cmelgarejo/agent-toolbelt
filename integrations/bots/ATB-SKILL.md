@@ -213,3 +213,15 @@ of the acceptance test as pending.
 
 For each live run, record the host version, engine, skill load method,
 workspace, approval messages, transcript or tool log, and observer results.
+
+### Verify structured handoffs and recovery
+
+In the standalone factory pilot, inspect the QA result after the seeded
+failure and after repair. Parse each as one version 1 JSON object. Check
+that the repaired result references the new app revision, the same suite
+and the observed result for each criterion. Redeliver the first attempt
+after the accepted repair and confirm that it creates no new dispatch.
+With durable host storage, inspect the JSONL journal and resume from its
+last checkpoint. In chat-only mode, pass the checkpoint to a fresh context
+and verify that it can locate the required evidence. A resumed run must
+still honor a pending approval. Compare host usage before claiming savings.

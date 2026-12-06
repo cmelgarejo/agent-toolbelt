@@ -57,6 +57,20 @@ def token_counts(harness, stdout):
     return counts or None
 
 
+def reported_turns(harness, stdout):
+    """Count observable units only. Provider event boundaries differ."""
+    events = json_objects(stdout)
+    if harness == "codex":
+        count = sum(event.get("type") == "turn.completed" for event in events)
+        unit = "codex_completed_turns"
+    elif harness == "pi":
+        count = sum(1 for _ in pi_messages(events))
+        unit = "pi_assistant_messages"
+    else:
+        return None
+    return {unit: count} if count else None
+
+
 def pi_answer(stdout):
     final = None
     for final in pi_messages(json_objects(stdout)):
