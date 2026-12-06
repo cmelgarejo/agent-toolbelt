@@ -46,6 +46,44 @@ class RepoInitTest(unittest.TestCase):
                           "--phase-skill", "implement=ux")
         self.assertIn("No changes", out)
 
+    def test_project_root_preserves_trailing_space_in_checkout_name(self):
+        neighboring = self.repo / "client "
+        neighboring.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=neighboring, check=True)
+        self.cli("--yes", "--check", "test=pytest", cwd=neighboring)
+        self.assertTrue((neighboring / "atb.toml").exists())
+        self.assertFalse((self.repo / "atb.toml").exists())
+
+    def test_options_without_yes_fail_before_existing_config_prompt(self):
+        path = self.repo / "atb.toml"
+        path.write_text("[checks]\ntest = 'pytest'\n")
+        output, error = self.cli("--check", "test=changed", code=2)
+        self.assertEqual(output, "")
+        self.assertIn("--yes is required", error)
+        self.assertNotIn("Found existing", error)
+        self.assertEqual(path.read_text(), "[checks]\ntest = 'pytest'\n")
+
+    def test_updates_quoted_table_and_key(self):
+        originals = [
+            '["checks"]\ntest = "old"\n',
+            '[checks]\n"test" = "old"\n',
+        ]
+        for original in originals:
+            with self.subTest(original=original):
+                path = self.repo / "atb.toml"
+                path.write_text(original)
+                self.cli("--yes", "--check", "test=changed")
+                self.assertEqual(tomllib.loads(path.read_text())["checks"]["test"], "changed")
+                path.unlink()
+
+    def test_phase_skill_names_only_allow_exact_empty_value(self):
+        source = self.repo / "atb.toml"
+        source.write_text('[skills]\na = "a.md"\n[phase_skills]\nimplement = ["a"]\n')
+        self.cli("--yes", "--phase-skill", "implement=,,", code=2)
+        self.assertEqual(tomllib.loads(source.read_text())["phase_skills"]["implement"], ["a"])
+        self.cli("--yes", "--phase-skill", "implement=")
+        self.assertEqual(tomllib.loads(source.read_text())["phase_skills"]["implement"], [])
+
     def test_existing_config_is_preserved_when_update_is_declined(self):
         path = self.repo / "atb.toml"
         original = b"# keep\r\n[checks]\r\ntest = 'pytest'\r\n"
@@ -148,7 +186,7 @@ class RepoInitTest(unittest.TestCase):
     def test_disable_skill_removes_only_selected_phase_entry(self):
         target = self.repo / "atb.toml"
         target.write_text('[skills]\na = "a.md"\nb = "b.md"\n\n[phase_skills]\nimplement = ["a", "b"]\nreview = ["a"]\n')
-        self.cli("--yes", "--disable-skill", "implement=a")
+        self.cli("--yes", "--disable-skill", "implement = a")
         from skill_config import read_config
         config = read_config(target)
         self.assertEqual(config["phase_skills"]["implement"], ["b"])

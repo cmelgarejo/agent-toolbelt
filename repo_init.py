@@ -20,7 +20,7 @@ def project_root(path):
                            capture_output=True, text=True)
     if result.returncode:
         raise ValueError(f"Not inside a Git checkout: {path}")
-    return Path(result.stdout.strip()).resolve()
+    return Path(result.stdout.removesuffix("\n")).resolve()
 
 
 def parse_pair(value, label):
@@ -38,7 +38,8 @@ def toml_value(value):
 
 def _table_lines(lines, table):
     header = f"[{table}]"
-    pattern = re.compile(rf"\s*\[\s*{table}\s*\]\s*(?:#.*)?$")
+    table_name = rf"""(?:{re.escape(table)}|"{re.escape(table)}"|'{re.escape(table)}')"""
+    pattern = re.compile(rf"\s*\[\s*{table_name}\s*\]\s*(?:#.*)?$")
     starts = [i for i, line in enumerate(lines) if pattern.fullmatch(line)]
     if starts:
         start = starts[0]
@@ -60,7 +61,8 @@ def set_value(text, table, key, value):
     start, end = _table_lines(lines, table)
     found = None
     for i in range(start + 1, end):
-        match = re.match(rf"^(\s*{re.escape(key)}\s*=)(.*)$", lines[i])
+        key_name = rf"""(?:{re.escape(key)}|"{re.escape(key)}"|'{re.escape(key)}')"""
+        match = re.match(rf"^(\s*{key_name}\s*=)(.*)$", lines[i])
         if match:
             found = i
             break
@@ -69,7 +71,7 @@ def set_value(text, table, key, value):
         lines.insert(end, f"{key} = {serialized}")
     else:
         line = lines[found]
-        match = re.match(rf"^(\s*{re.escape(key)}\s*=\s*)(.*)$", line)
+        match = re.match(rf"^(\s*{key_name}\s*=\s*)(.*)$", line)
         old = match.group(2)
         # A complete TOML assignment ends before its trailing comment. Ask
         # the parser so hashes in quoted strings stay part of the value.
@@ -108,6 +110,8 @@ def _requested(args):
             raise ValueError("--phase-skill must use PHASE=NAME[,NAME]")
         phase, names = item.split("=", 1)
         phase = phase.strip()
+        if names.strip() and any(not name.strip() for name in names.split(",")):
+            raise ValueError("--phase-skill names cannot be empty; use PHASE= to clear the selection")
         phase_skills[phase] = [name.strip() for name in names.split(",") if name.strip()]
     return checks, harnesses, skills, phase_skills, disable
 
@@ -183,8 +187,8 @@ def _interactive(existing):
         if answer == "-":
             changed_selections[phase] = []
         elif answer:
-            names = [name.strip() for name in answer.split(",") if name.strip()]
-            if len(names) != len(set(names)) or any(name not in sources for name in names):
+            names = [name.strip() for name in answer.split(",")]
+            if len(names) != len(set(names)) or any(not name for name in names) or any(name not in sources for name in names):
                 raise ValueError(f"Invalid skill selection for phase {phase!r}")
             changed_selections[phase] = names
     return checks, harnesses, new_sources, changed_selections
@@ -205,6 +209,8 @@ def run_init(argv=None):
                         help="Disable one skill in a phase (repeatable)")
     parser.add_argument("--yes", action="store_true", help="Apply supplied options without prompting")
     args = parser.parse_args(argv)
+    if not args.yes and any((args.check, args.harness, args.skill, args.phase_skill, args.disable_skill)):
+        parser.error("--yes is required when passing configuration options")
     try:
         root = project_root(args.repo.resolve())
         path = root / "atb.toml"
@@ -231,8 +237,6 @@ def run_init(argv=None):
         if args.yes:
             checks, harnesses, skills, phase_skills, disabled = _requested(args)
         else:
-            if any((args.check, args.harness, args.skill, args.phase_skill, args.disable_skill)):
-                parser.error("--yes is required when passing configuration options")
             checks, harnesses, skills, phase_skills = _interactive(existing)
             disabled = set()
         for key, value in checks.items():
@@ -255,11 +259,13 @@ def run_init(argv=None):
             if phase not in PHASES or len(names) != len(set(names)) or any(name not in merged_skills for name in names):
                 raise ValueError(f"Invalid skill selection for phase {phase!r}")
             merged_phase[phase] = names
+        disabled_by_phase = {}
         for item in disabled:
             phase, name = parse_pair(item, "--disable-skill")
             if phase not in PHASES:
                 raise ValueError(f"Unknown phase {phase!r}")
             merged_phase[phase] = [skill for skill in merged_phase.get(phase, []) if skill != name]
+            disabled_by_phase[phase] = True
         expected = dict(existing)
         if "checks" in existing or checks:
             expected["checks"] = {**existing.get("checks", {}), **checks}
@@ -267,7 +273,7 @@ def run_init(argv=None):
             expected["harnesses"] = {**existing.get("harnesses", {}), **harnesses}
         if "skills" in existing or skills:
             expected["skills"] = merged_skills
-        if "phase_skills" in existing or phase_skills or disabled:
+        if "phase_skills" in existing or phase_skills or disabled_by_phase:
             expected["phase_skills"] = merged_phase
         _validate_config(expected, path)
         updated = text
@@ -275,7 +281,7 @@ def run_init(argv=None):
             for key, value in values.items():
                 updated = set_value(updated, table, key, value if table != "skills" else merged_skills[key])
         for phase, names in merged_phase.items():
-            if phase in phase_skills or any(item.split("=", 1)[0] == phase for item in disabled):
+            if phase in phase_skills or phase in disabled_by_phase:
                 updated = set_value(updated, "phase_skills", phase, names)
         try:
             actual = tomllib.loads(updated)
