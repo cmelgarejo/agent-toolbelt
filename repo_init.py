@@ -17,10 +17,11 @@ PHASES = tuple(HANDOFF_FIELDS)
 
 def project_root(path):
     result = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=path,
-                           capture_output=True, text=True)
+                           capture_output=True)
     if result.returncode:
         raise ValueError(f"Not inside a Git checkout: {path}")
-    return Path(result.stdout.removesuffix("\n")).resolve()
+    root = os.fsdecode(result.stdout.removesuffix(b"\n"))
+    return Path(root).resolve()
 
 
 def parse_pair(value, label):

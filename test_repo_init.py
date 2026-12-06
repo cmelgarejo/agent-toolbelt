@@ -46,6 +46,15 @@ class RepoInitTest(unittest.TestCase):
                           "--phase-skill", "implement=ux")
         self.assertIn("No changes", out)
 
+    @unittest.skipUnless(os.name == "posix", "POSIX permits carriage returns in path components")
+    def test_project_root_preserves_control_character_in_checkout_name(self):
+        neighboring = self.repo / "client\r"
+        neighboring.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=neighboring, check=True)
+        self.cli("--yes", "--check", "test=pytest", cwd=neighboring)
+        self.assertTrue((neighboring / "atb.toml").exists())
+        self.assertFalse((self.repo / "atb.toml").exists())
+
     def test_project_root_preserves_trailing_space_in_checkout_name(self):
         neighboring = self.repo / "client "
         neighboring.mkdir()
