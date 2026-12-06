@@ -86,7 +86,8 @@ Paste this into a new thread with the orchestrator:
 >
 > Report the role assignments, spec and design versions, app revisions,
 > QA suite version or fingerprint, commands or browser steps, observed
-> failures and passes for each criterion, and the review result. If
+> failures and passes for each criterion, the review result, and the
+> time, token, turn, and skill records by phase and attempt. If
 > delegation or browser automation is unavailable, mark the affected
 > verification pending. Keep the report with the task handoff.
 
@@ -95,6 +96,28 @@ delegates, the failure on the initial revision, the two passes on the
 repaired revision with the same QA suite, and the review of that revision.
 Record the runtime write-denial result separately. This pilot awaits a
 live run in OpenMausBot.
+
+## Verify phase metrics
+
+Use the existing acceptance test or the factory pilot. Check that each
+executed phase has an attempt record with the executor, elapsed time and
+its source, tokens and turns or an unavailable status, and the skills
+loaded and applied. For the factory pilot, check that the failing QA
+attempt and its rerun are both included. For HIL, give an approval in a
+later turn and verify the pause stays separate from phase duration.
+
+OpenMausBot's usage chip shows thread totals and the latest message's
+usage. Compare the figures against the report when a message covers only
+one phase, such as a delegated QA turn. When one message covers several
+phases, check that its usage stays unallocated unless the host provides a
+phase-level breakdown. [OpenMausBot token usage](https://docs.openmausbot.com/docs/features/chat-and-teams#token-usage)
+
+For an efficiency comparison, run the same pilot in fresh equivalent
+workspaces with the same model settings and acceptance checks. Compare
+runs with identical quality requirements before and after changing the
+optional skill selection. Record tokens, bot turns, user interventions,
+elapsed time, and criterion outcomes. Label any metrics that are missing
+or unallocated.
 
 ## Multiple PRs for one feature
 
