@@ -99,6 +99,28 @@ MESSAGES = {
     'Space: harness · Ctrl+U: clear field': ('Espacio: arnés · Ctrl+U: limpiar campo', 'Espaço: harness · Ctrl+U: limpar campo'),
     'Isolated HEAD + current atb.toml; HIL off.': ('HEAD aislado + atb.toml actual; HIL apagado.', 'HEAD isolado + atb.toml atual; HIL desativado.'),
     'Pending': ('Pendiente', 'Pendente'),
+    'Visible': ('Visibles', 'Visíveis'),
+    'In progress': ('En curso', 'Em andamento'),
+    'Finished': ('Finalizadas', 'Finalizadas'),
+    'Archived': ('Archivadas', 'Arquivadas'),
+    'Trash': ('Papelera', 'Lixeira'),
+    'Archive': ('Archivar', 'Arquivar'),
+    'Restore': ('Restaurar', 'Restaurar'),
+    'Move to trash': ('Mover a papelera', 'Mover para a lixeira'),
+    'Search': ('Buscar', 'Buscar'),
+    'Actions': ('Acciones', 'Ações'),
+    'Enter Apply · Esc Cancel': ('Enter Aplicar · Esc Cancelar', 'Enter Aplicar · Esc Cancelar'),
+    'Enter Run · Esc Cancel': ('Enter Ejecutar · Esc Cancelar', 'Enter Executar · Esc Cancelar'),
+    'Move to trash? y confirm · Esc cancel': ('¿Mover a papelera? y confirma · Esc cancela', 'Mover para a lixeira? y confirma · Esc cancela'),
+    'Moved to trash': ('Movido a papelera', 'Movido para a lixeira'),
+    'No actions available for this run.': ('Sin acciones para este trabajo.', 'Sem ações para esta tarefa.'),
+    '↑/↓ Work · Enter Details · p Report · v View · / Search · m Menu · f Role · n New · q Quit': (
+        '↑/↓ Trabajo · Enter Detalles · p Reporte · v Vista · / Buscar · m Menú · f Rol · n Nueva · q Salir',
+        '↑/↓ Tarefa · Enter Detalhes · p Relatório · v Vista · / Buscar · m Menu · f Papel · n Nova · q Sair'),
+    'Auto {seconds}s · theme {theme} · view {view} · role {role} · {language}': (
+        'Auto {seconds}s · tema {theme} · vista {view} · rol {role} · {language}',
+        'Auto {seconds}s · tema {theme} · vista {view} · papel {role} · {language}'),
+    'visibility_changed': ('visibilidad cambiada', 'visibilidade alterada'),
 }
 
 

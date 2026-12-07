@@ -105,9 +105,9 @@ atb tui
 atb tui --all
 ```
 
-Run `atb tui` in an interactive terminal with Python curses support. It opens the current project's runs. Use `--repo` for another checkout or `--all` for every project in the same state directory. Move with the arrow keys or `j` and `k`; press Enter for run activity or `p` for its report. In activity, scroll to an execution row and press Enter to inspect its execution, attempt, work, parent, event references, and reported metrics; use left/right to switch executions. The detail view groups observed harness executions by functional role and shows recent journal activity. Use `f` to cycle the role filter, `r` to refresh runs and fetch new events incrementally, Esc to go back, and `q` to quit. An execution with a start event but no finish shows liveness as unknown.
+Run `atb tui` in an interactive terminal with Python curses support. It opens the current project's runs. Use `--repo` for another checkout or `--all` for every project in the same state directory. Move with the arrow keys or `j` and `k`; press Enter for run activity or `p` for its report. In activity, scroll to an execution row and press Enter to inspect its execution, attempt, work, parent, event references, and reported metrics; use left/right to switch executions. The detail view groups observed harness executions by functional role and shows recent journal activity. Use `v` to cycle Visible, In progress, Finished, Archived, and Trash views, `/` to search by request or run ID, and `m` for a contextual menu of archive, restore, or move-to-trash actions (trash asks for confirmation). Use `f` to cycle the role filter, `r` to refresh runs and fetch new events incrementally, Esc to go back or cancel a menu, and `q` to quit. An execution with a start event but no finish shows liveness as unknown.
 
-The browser reads saved state. Use `atb resume` to continue a run or `atb pr` to prepare its changes for publication.
+The browser reads saved state. Local pause, stop, resume, and launch controls stay in the TUI. Use `atb resume` to continue a run or `atb pr` to prepare its changes for publication.
 
 ### Watch a run in Agent Virtual Office
 
@@ -146,11 +146,18 @@ atb watch "$RUN" --pixel-agents "$PIXEL_ROOT/runs"
 ```sh
 atb runs
 atb runs --repo /path/to/another/checkout
+atb runs --view archived
+atb runs --view trashed --query health
+atb archive "$RUN"
+atb restore "$RUN"
+atb trash "$RUN" --yes
 atb pr "$RUN"
 atb pr "$RUN" --publish
 ```
 
-`atb runs` lists runs for the current checkout, including its isolated worktrees. Use `--all` to list every project in the same state directory.
+`atb runs` lists visible runs for the current checkout, including its isolated worktrees. Use `--view visible|active|finished|archived|trashed` (default `visible`) and `--query TEXT` to filter by run ID or request. Use `--all` to list every project in the same state directory.
+
+`atb archive` moves a completed or abandoned run out of the usual list. `atb restore` returns an archived run to visible, or a trashed run to archived. `atb trash` requires `--yes` and only accepts archived runs. Physical purge is out of scope so factory links, `--from` plans, publications, logs, and worktrees keep their references. Visibility uses an additive SQLite migration; older Toolbelt builds still read the original run columns.
 
 `atb pr` previews the proposed GitHub draft and working diff without committing or contacting GitHub. Use it with a completed `atb sdlc --worktree` run started at the repository root. Publication requires a passing independent test followed by a passing review, and the checkout must match the verified tree. If you edited the result, restore the verified tree or run the SDLC again before publishing.
 
