@@ -79,7 +79,7 @@ class TerminalUITest(unittest.TestCase):
         reports = []
         report_body = "# Report\n" + "\n".join(f"report line {i}" for i in range(1, 13))
         browse(Curses, screen, lambda: [run], lambda task: reports.append(task) or report_body, "repo", load_events)
-        self.assertEqual(seen_cursors, [0, 1, 3])
+        self.assertEqual(seen_cursors, [0, 1])
         self.assertEqual(reports, ["run-a"])
         output = "\n".join(screen.lines)
         self.assertIn("Developer", output)
@@ -294,15 +294,15 @@ class TerminalUITest(unittest.TestCase):
                             self.assertIn(fragment, output)
                             return output
 
-                        wait_for(b"Enter Report")
+                        wait_for(b"Enter Details")
                         master.write(b"j\r")
                         wait_for(b"Recent activity")
                         master.write(b"p")
-                        self.assertIn(b"Older test request", wait_for(b"## Acceptance criteria"))
+                        self.assertIn(b"Older test request", wait_for(b"Acceptance criteria"))
                         master.write(b"\x1b")
                         wait_for(b"Recent activity")
                         master.write(b"\x1b")
-                        wait_for(b"Enter Report")
+                        wait_for(b"Enter Details")
                         master.write(b"q")
 
                         # Curses can wait for pending terminal output while
@@ -320,3 +320,63 @@ class TerminalUITest(unittest.TestCase):
                         if process.poll() is None:
                             process.kill()
             self.assertEqual(database.read_bytes(), before)
+
+
+class PresentationTest(unittest.TestCase):
+    def test_preferences_and_cli_overrides(self):
+        from tui_presentation import preferences
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            (repo / 'atb.toml').write_text('[tui]\ntheme="ember"\nrefresh_interval=0.25\n')
+            (repo / 'nested').mkdir()
+            self.assertEqual(preferences(repo / 'nested'), {'theme': 'ember', 'refresh_interval': .25, 'language': 'en'})
+            self.assertEqual(preferences(repo, 2, 'light'), {'theme': 'light', 'refresh_interval': 2., 'language': 'en'})
+            for invalid in (0, -1, float('nan'), 100, True):
+                with self.assertRaises(ValueError):
+                    preferences(repo, invalid)
+
+    def test_markdown_tables_code_and_control_characters(self):
+        from tui_presentation import markdown_lines
+        text = '# Heading\n\n| Phase | Status |\n|---|---|\n| plan | pass |\n\n```python\nprint("hi")\n```\n\n**bold** \x1b[2J'
+        lines = markdown_lines(text, 60)
+        plain = '\n'.join(''.join(t for t, _ in line) for line in lines)
+        self.assertIn('Heading', plain)
+        self.assertNotIn('# Heading', plain)
+        self.assertIn('plan', plain)
+        self.assertIn('print', plain)
+        self.assertNotIn('\x1b', plain)
+        self.assertTrue(any(style and style.bold for line in lines for _, style in line))
+
+    def test_poll_updates_without_keys_and_preserves_selection(self):
+        from unittest.mock import patch
+        class Curses:
+            error = RuntimeError
+            A_BOLD, A_DIM, A_REVERSE = 1, 2, 4
+            KEY_UP, KEY_DOWN, KEY_PPAGE, KEY_NPAGE, KEY_ENTER, KEY_LEFT, KEY_RIGHT = 259, 258, 339, 338, 343, 260, 261
+            @staticmethod
+            def curs_set(_): pass
+        class Screen:
+            def __init__(self): self.keys, self.frames, self.frame = [-1, -1, ord('q')], [], []
+            def keypad(self, _): pass
+            def timeout(self, interval): self.interval = interval
+            def getmaxyx(self): return (40, 140)
+            def erase(self): self.frame = []
+            def addstr(self, y, x, text, style=0): self.frame.append(text)
+            def refresh(self): self.frames.append('\n'.join(self.frame))
+            def getch(self): return self.keys.pop(0)
+        row = {'id': 'A', 'request': 'Email validation', 'phase': 'implement', 'workflow': 'sdlc'}
+        calls = []
+        def events(run_id, cursor):
+            calls.append(cursor)
+            event = {'id': 1 if cursor == 0 else 2, 'type': 'attempt_started' if cursor == 0 else 'attempt_finished',
+                     'phase': 'implement', 'invocation': 'exec', 'timestamp': 'now', 'harness': 'codex',
+                     'outcome': 'accepted', 'duration_ms': 1250, 'tokens': {'input': 200, 'output': 100}}
+            return [event] if cursor < 2 else []
+        screen = Screen()
+        with patch('terminal_ui.time.monotonic', side_effect=[0, 0, 1, 1, 2, 2]):
+            browse(Curses, screen, lambda: [row], lambda _: '', 'demo', events)
+        self.assertIn('Work queue', screen.frames[0])
+        self.assertIn('running', screen.frames[0])
+        self.assertIn('accepted', screen.frames[1])
+        self.assertIn('300', screen.frames[1])
+        self.assertEqual(calls, [0, 1, 2])

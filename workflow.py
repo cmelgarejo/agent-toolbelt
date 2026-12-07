@@ -20,6 +20,8 @@ from agent_events import ROLE_BY_PHASE, project_agents
 from factory_runtime import add_cli as add_factory_cli, dispatch_factory, ensure_factory_schema
 from reporting import PR_FIELDS, render_report
 from terminal_ui import run_tui
+from tui_presentation import THEMES
+from tui_i18n import LANGUAGES
 from publication import run_pr
 from pr_review import run_pr_review
 from office_watch import watch_office
@@ -122,6 +124,9 @@ def run(render):
     watch.add_argument("--once", action="store_true", help="Send the saved status once and exit")
     listing = commands.add_parser("runs", help="List runs for a checkout")
     terminal = commands.add_parser("tui", help="Browse saved runs in the terminal")
+    terminal.add_argument("--refresh", type=float, metavar="SECONDS", help="Poll interval, 0.25–60 seconds (default: 1)")
+    terminal.add_argument("--theme", choices=THEMES, help="Dashboard color theme")
+    terminal.add_argument("--language", choices=(*LANGUAGES, "auto"), help="TUI language (default: system locale)")
     for command in (listing, terminal):
         scope = command.add_mutually_exclusive_group()
         scope.add_argument("--repo", type=Path, help="Target checkout (default: current checkout)")
@@ -144,6 +149,7 @@ def run(render):
         recipe.add_argument("--repo", type=Path)
         recipe.add_argument("--criterion", action="append", default=[])
         recipe.add_argument("--worktree", action="store_true", help="Create a branch and an isolated Git worktree")
+        recipe.add_argument("--worktree-config", action="store_true", help="Copy current atb.toml into the isolated worktree")
         recipe.add_argument("--check", help="Trusted test command for this run")
         recipe.add_argument("--human-review", action="store_true",
                             help="Pause for human approval after plan and design phases")
@@ -321,7 +327,10 @@ def handoff_details(result, phase, skills=None):
         else:
             valid = isinstance(value, str) and bool(value.strip()) and len(value) <= (20000 if name == "markdown" else 1000)
         if not valid:
-            raise ValueError(f"Invalid {phase} handoff field: {name}")
+            expected = ("a JSON array of at most 20 nonblank strings, each up to 300 characters"
+                        if isinstance(example, list) else "nonblank text within the schema limit")
+            received = "missing" if name not in result else type(value).__name__
+            raise ValueError(f"Invalid {phase} handoff field: {name} (expected {expected}; received {received})")
         details[name] = value
     if phase == "document":
         pr = result.get("pr")
@@ -514,10 +523,19 @@ def create_recipe_run(db, args, home, resources):
     criteria = args.criterion or (json.loads(source["criteria"]) if source else [])
     if not request.strip() or any(not criterion.strip() for criterion in criteria):
         raise ValueError("Provide a request and nonempty criteria")
+    copy_config = getattr(args, 'worktree_config', False)
+    if copy_config and not args.worktree:
+        raise ValueError('--worktree-config requires --worktree')
+    config_content = (repo / 'atb.toml').read_bytes() if copy_config and (repo / 'atb.toml').is_file() else None
     task = uuid.uuid4().hex
     worktree = None
     if args.worktree:
         repo, worktree = resources.enter_context(isolated_checkout(repo, home, task))
+        if config_content is not None:
+            config_path = repo / 'atb.toml'
+            if config_path.is_symlink():
+                config_path.unlink()
+            config_path.write_bytes(config_content)
     elif source:
         started = db.execute("SELECT data FROM events WHERE task=? AND kind='started'",
                              (args.source,)).fetchone()
@@ -741,7 +759,13 @@ def browse_runs(home, args):
             return [dict(id=row["id"], type=row["kind"], timestamp=row["timestamp"],
                          **json.loads(row["data"])) for row in rows]
 
-    return run_tui(load_runs, load_report, "All projects" if args.all else str(repo), load_events)
+    from tui_presentation import preferences
+    options = preferences(repo, args.refresh, args.theme, args.language)
+    from tui_tasks import launch_task, launch_worker
+    launcher = lambda repository, request, workflow, check, harness: launch_task(home, repository, request, workflow, check, harness)
+    return run_tui(load_runs, load_report, "All projects" if args.all else str(repo), load_events,
+                   launch_task=launcher, launch_repo=str(repo),
+                   resume_task=lambda task: launch_worker(home, ["resume", task], repo), **options)
 
 
 def record_publication(db, task, commit, target, branch):
@@ -942,7 +966,9 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
             print('Optionally add "applied_skills" mapping each selected skill used to its contribution. '
                   'Use {} when none contributed.')
         print("Return one JSON object without Markdown. Replace examples with evidence. "
-              "Use empty arrays where there are no entries.")
+              "Use empty arrays where there are no entries. Array fields must contain at most 20 plain JSON strings "
+              "of at most 300 characters each, never objects or nested arrays. "
+              "This response format takes precedence over formatting suggested by skills.")
         example = dict(schema_version=1, attempt=token, summary="concise findings", **HANDOFF_FIELDS[phase])
         if phase in ("plan", "implement"):
             print("In the summary, capture relevant evidence about the starting behavior, "

@@ -48,6 +48,14 @@ def token_counts(harness, stdout):
                 if isinstance(usage, dict):
                     add_counts(counts, {"read": "cache_read", "write": "cache_write"},
                                usage.get("cache"))
+    elif harness == "agy":
+        try:
+            result = json.loads(stdout)
+        except json.JSONDecodeError:
+            return None
+        if isinstance(result, dict):
+            add_counts(counts, {"input_tokens": "input", "output_tokens": "output",
+                                "total_tokens": "total"}, result.get("usage"))
     elif harness == "pi":
         for message in pi_messages(events):
             add_counts(counts, {
