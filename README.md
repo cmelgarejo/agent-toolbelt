@@ -109,6 +109,16 @@ Run `atb tui` in an interactive terminal with Python curses support. It opens th
 
 The browser reads saved state. Local pause, stop, resume, and launch controls stay in the TUI. Use `atb resume` to continue a run or `atb pr` to prepare its changes for publication.
 
+### Serve a local web API
+
+```sh
+atb serve --repo . --port 8765
+```
+
+`atb serve` binds only to `127.0.0.1` and scopes every query to the chosen checkout plus its registered worktrees. It prints a one-time bootstrap URL on stderr (`http://127.0.0.1:8765/#…`). Open that URL locally so the page can exchange the fragment for an HttpOnly session cookie. Do not put the code in a query string or share it. From another machine use an SSH tunnel, for example `ssh -N -L 8765:127.0.0.1:8765 host`; the server still sees loopback Host/Origin checks.
+
+The same origin serves a small web client and JSON/SSE under `/api/v1`. Authenticated clients can read snapshots, paginated runs, run detail, Markdown reports, and a change stream, and can archive, restore, or trash runs with the same revision rules as the CLI. The API never accepts disk paths or shell commands, and it does not launch, approve, pause, stop, or resume workers. Stop the server with Ctrl-C; the TUI and SQLite data keep working offline.
+
 ### Watch a run in Agent Virtual Office
 
 Start [Agent Virtual Office](https://github.com/KbWen/agent-virtual-office#quick-start) locally. In a second terminal, use the run's `TOOLBELT_HOME` and ID:
