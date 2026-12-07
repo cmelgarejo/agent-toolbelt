@@ -79,7 +79,7 @@ atb tui
 atb tui --all
 ```
 
-Run `atb tui` in an interactive terminal with Python curses support. It opens the current project's runs. Use `--repo` for another checkout or `--all` for every project in the same state directory. Move with the arrow keys or `j` and `k`, press Enter for the report, and press Esc to go back. Use `r` to refresh and `q` to quit.
+Run `atb tui` in an interactive terminal with Python curses support. It opens the current project's runs. Use `--repo` for another checkout or `--all` for every project in the same state directory. Move with the arrow keys or `j` and `k`; press Enter for run activity or `p` for its report. In activity, scroll to an execution row and press Enter to inspect its execution, attempt, work, parent, event references, and reported metrics; use left/right to switch executions. The detail view groups observed harness executions by functional role and shows recent journal activity. Use `f` to cycle the role filter, `r` to refresh runs and fetch new events incrementally, Esc to go back, and `q` to quit. An execution with a start event but no finish shows liveness as unknown.
 
 The browser reads saved state. Use `atb resume` to continue a run or `atb pr` to prepare its changes for publication.
 
