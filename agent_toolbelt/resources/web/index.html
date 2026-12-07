@@ -7,22 +7,31 @@
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <section id="auth-panel" class="panel hidden">
-    <h1 id="auth-title">Sign in</h1>
-    <p id="auth-status" class="muted"></p>
-    <form id="auth-form">
-      <label id="auth-code-label">Bootstrap code
-        <input name="code" autocomplete="off" required>
-      </label>
-      <button id="auth-submit" class="primary" type="submit">Sign in</button>
-    </form>
+  <section id="auth-panel" class="auth hidden" aria-labelledby="auth-title">
+    <div class="auth-card">
+      <p class="brand">ATB</p>
+      <h1 id="auth-title">Sign in</h1>
+      <p id="auth-lead" class="lead"></p>
+      <p id="auth-status" class="status-line" role="status"></p>
+      <form id="auth-form">
+        <label for="auth-code"><span id="auth-code-label">Bootstrap code</span>
+          <input id="auth-code" name="code" autocomplete="off" spellcheck="false" required>
+        </label>
+        <button id="auth-submit" class="primary" type="submit">Sign in</button>
+      </form>
+      <p id="auth-hint" class="hint"></p>
+    </div>
   </section>
 
-  <div id="app" class="hidden">
-    <header>
-      <h1 id="title">ATB / Runs</h1>
-      <div id="status" role="status">Loading</div>
-      <label><span id="language-label">Language</span>
+  <div id="app" class="shell hidden">
+    <header class="topbar">
+      <div class="brand-lockup">
+        <p class="brand">ATB</p>
+        <h1 id="title">Runs</h1>
+      </div>
+      <div id="status" class="connection" data-state="loading" role="status">Loading</div>
+      <label class="control">
+        <span id="language-label">Language</span>
         <select id="language" aria-label="Language">
           <option value="en">English</option>
           <option value="es">Español</option>
@@ -30,24 +39,44 @@
         </select>
       </label>
     </header>
-    <main>
-      <div class="toolbar">
-        <label><span id="view-label">Visible</span>
-          <select id="view" aria-label="View"></select>
-        </label>
-        <input id="search" type="search" placeholder="Search" aria-label="Search">
-      </div>
-      <div class="layout">
-        <section id="list-panel" class="panel" aria-label="Runs">
-          <ul id="run-list" class="list"></ul>
-        </section>
-        <section id="detail-panel" class="panel" aria-label="Details">
-          <div id="detail-body"><p class="muted">Details</p></div>
-        </section>
-      </div>
+
+    <div class="toolbar">
+      <label class="control">
+        <span id="view-label">Visible</span>
+        <select id="view" aria-label="View"></select>
+      </label>
+      <label class="search-wrap">
+        <span class="sr-only" id="search-label">Search</span>
+        <input id="search" type="search" placeholder="Search" aria-labelledby="search-label" autocomplete="off" spellcheck="false">
+      </label>
+      <button type="button" id="refresh" class="ghost" title="r">Refresh</button>
+    </div>
+
+    <main class="workspace">
+      <section id="list-panel" class="pane list-pane" aria-label="Runs">
+        <header class="pane-head">
+          <h2 id="list-heading">Queue</h2>
+          <span id="run-count" class="count"></span>
+        </header>
+        <ul id="run-list" class="list"></ul>
+        <p id="list-empty" class="empty hidden"></p>
+      </section>
+
+      <section id="detail-panel" class="pane detail-pane" aria-label="Details">
+        <div id="detail-body">
+          <div class="empty-detail">
+            <p id="detail-placeholder" class="empty"></p>
+          </div>
+        </div>
+      </section>
     </main>
-    <footer>ATB local monitor · same origin as the API · no remote launch controls</footer>
+
+    <footer class="statusbar">
+      <span id="shortcuts"></span>
+      <span id="scope-note"></span>
+    </footer>
   </div>
+
   <script type="module" src="/app.js"></script>
 </body>
 </html>
