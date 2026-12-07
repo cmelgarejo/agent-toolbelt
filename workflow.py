@@ -120,6 +120,8 @@ def run(render):
     watch.add_argument("--once", action="store_true", help="Send the saved status once and exit")
     listing = commands.add_parser("runs", help="List runs for a checkout")
     terminal = commands.add_parser("tui", help="Browse saved runs in the terminal")
+    terminal.add_argument("--refresh", type=float, metavar="SECONDS", help="Poll interval, 0.25–60 seconds (default: 1)")
+    terminal.add_argument("--theme", choices=("midnight", "ember", "light", "terminal"), help="Dashboard color theme")
     for command in (listing, terminal):
         scope = command.add_mutually_exclusive_group()
         scope.add_argument("--repo", type=Path, help="Target checkout (default: current checkout)")
@@ -719,7 +721,9 @@ def browse_runs(home, args):
             return [dict(id=row["id"], type=row["kind"], timestamp=row["timestamp"],
                          **json.loads(row["data"])) for row in rows]
 
-    return run_tui(load_runs, load_report, "All projects" if args.all else str(repo), load_events)
+    from tui_presentation import preferences
+    options = preferences(repo, args.refresh, args.theme)
+    return run_tui(load_runs, load_report, "All projects" if args.all else str(repo), load_events, **options)
 
 
 def record_publication(db, task, commit, target, branch):

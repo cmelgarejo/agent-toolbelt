@@ -9,6 +9,7 @@ description = "Run and resume software development workflows with coding agents"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+  "rich>=13.9,<15",
   "windows-curses>=2.4; platform_system == 'Windows'",
 ]
 classifiers = [

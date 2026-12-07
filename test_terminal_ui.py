@@ -298,7 +298,7 @@ class TerminalUITest(unittest.TestCase):
                         master.write(b"j\r")
                         wait_for(b"Recent activity")
                         master.write(b"p")
-                        self.assertIn(b"Older test request", wait_for(b"## Acceptance criteria"))
+                        self.assertIn(b"Older test request", wait_for(b"Acceptance criteria"))
                         master.write(b"\x1b")
                         wait_for(b"Recent activity")
                         master.write(b"\x1b")
