@@ -23,6 +23,17 @@ from run_admin import (VIEWS, apply_visibility, ensure_run_admin_schema, find_ru
                        generation, run_history)
 
 HOST = "127.0.0.1"
+
+
+def resolve_web_root():
+    candidates = (
+        resource_root() / "web",
+        Path(__file__).resolve().parent / "agent_toolbelt" / "resources" / "web",
+    )
+    for path in candidates:
+        if (path / "index.html").is_file():
+            return path
+    return candidates[0]
 DEFAULT_PORT = 8765
 SSE_LIMIT = 8
 SSE_POLL = 0.5
@@ -90,7 +101,7 @@ class ServeState:
         self.stopping = threading.Event()
         self.sse_lock = threading.Lock()
         self.sse_count = 0
-        self.web_root = resource_root() / "web"
+        self.web_root = resolve_web_root()
         bootstrap = secrets.token_urlsafe(32)
         self.code_hash = hashlib.sha256(bootstrap.encode()).digest()
         self.bootstrap_code = bootstrap

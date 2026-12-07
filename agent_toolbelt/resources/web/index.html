@@ -1,12 +1,53 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>ATB</title></head><body><main><h1>ATB</h1><p id="status">Exchange the bootstrap code to open the session.</p><form id="auth"><label>Code <input name="code" autocomplete="off"></label><button type="submit">Sign in</button></form></main><script>
-async function exchange(code){
-  const response = await fetch("/api/v1/session",{method:"POST",headers:{"Content-Type":"application/json","X-ATB-Request":"1"},body:JSON.stringify({code})});
-  if(!response.ok){document.getElementById("status").textContent="Session failed";return;}
-  history.replaceState(null,"",location.pathname);
-  document.getElementById("status").textContent="Signed in. Web UI arrives in a follow-up release.";
-  document.getElementById("auth").hidden=true;
-}
-const hash=location.hash.replace(/^#/,"");
-if(hash){exchange(hash);}
-document.getElementById("auth").addEventListener("submit",event=>{event.preventDefault();exchange(new FormData(event.target).get("code"));});
-</script></body></html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ATB</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <section id="auth-panel" class="panel hidden">
+    <h1 id="auth-title">Sign in</h1>
+    <p id="auth-status" class="muted"></p>
+    <form id="auth-form">
+      <label id="auth-code-label">Bootstrap code
+        <input name="code" autocomplete="off" required>
+      </label>
+      <button id="auth-submit" class="primary" type="submit">Sign in</button>
+    </form>
+  </section>
+
+  <div id="app" class="hidden">
+    <header>
+      <h1 id="title">ATB / Runs</h1>
+      <div id="status" role="status">Loading</div>
+      <label><span id="language-label">Language</span>
+        <select id="language" aria-label="Language">
+          <option value="en">English</option>
+          <option value="es">Español</option>
+          <option value="pt-BR">Português (Brasil)</option>
+        </select>
+      </label>
+    </header>
+    <main>
+      <div class="toolbar">
+        <label><span id="view-label">Visible</span>
+          <select id="view" aria-label="View"></select>
+        </label>
+        <input id="search" type="search" placeholder="Search" aria-label="Search">
+      </div>
+      <div class="layout">
+        <section id="list-panel" class="panel" aria-label="Runs">
+          <ul id="run-list" class="list"></ul>
+        </section>
+        <section id="detail-panel" class="panel" aria-label="Details">
+          <div id="detail-body"><p class="muted">Details</p></div>
+        </section>
+      </div>
+    </main>
+    <footer>ATB local monitor · same origin as the API · no remote launch controls</footer>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
