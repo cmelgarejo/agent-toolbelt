@@ -2,8 +2,10 @@
 
 import sys
 import time
+import re
 
-from tui_presentation import THEMES, dashboard_panels, markdown_lines
+from tui_presentation import THEMES, THEME_COLORS, PHASE_COLORS, PHASES, activity_focus, dashboard_panels, markdown_lines
+from tui_i18n import LANGUAGES, tr, resolve_language
 import unicodedata
 
 from agent_events import project_agents
@@ -33,9 +35,11 @@ def wrap_terminal(line, width):
     return result
 
 
-def browse(curses, screen, load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight"):
+def browse(curses, screen, load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo=""):
     if not .25 <= refresh_interval <= 60:
         raise ValueError("TUI refresh interval must be between 0.25 and 60 seconds")
+    language = resolve_language(language)
+    t = lambda message, **values: tr(message, language, **values)
     screen.keypad(True)
     try:
         curses.curs_set(0)
@@ -54,11 +58,19 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 curses.use_default_colors()
             except curses.error:
                 pass
-            background = {"midnight": 17, "ember": 52, "light": 255, "terminal": -1}[theme]
-            foreground = 235 if theme == "light" else 252
+            background, foreground, colors = THEME_COLORS[theme]
             if curses.COLORS < 256:
                 background, foreground = (-1, 7) if theme != "light" else (7, 0)
-            tones = {"": foreground, "accent": 4 if theme == "light" else 6 if theme != "ember" else 3, "good": 2, "warn": 5 if theme == "light" else 3, "bad": 1, "muted": foreground}
+            if curses.COLORS < 256:
+                colors = (6, 2, 3, 1) if theme != 'light' else (4, 2, 5, 1)
+            tones = dict(zip(('accent', 'good', 'warn', 'bad'), colors))
+            tones.update({'': foreground, 'muted': foreground})
+            phase_colors = PHASE_COLORS.get(theme, (colors[0], 5, colors[1], colors[2], 4, 6))
+            if curses.COLORS < 256:
+                phase_colors = (6, 5, 2, 3, 4, 6)
+            tones.update({'phase:' + phase: color for phase, color in zip(PHASES, phase_colors)})
+            tones.update({'phase:explore': phase_colors[0], 'phase:verify': phase_colors[3],
+                          'phase:quality': phase_colors[3], 'phase:prompt': phase_colors[0]})
             for index, (name, color) in enumerate(tones.items(), 1):
                 curses.init_pair(index, color, background)
                 palette[name] = curses.color_pair(index)
@@ -77,6 +89,13 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
     selected_run = None
     execution_detail = False
     selected_execution = 0
+    modal = None
+    modal_field = 0
+    notice = ""
+    launches = []
+    last_launch_log = None
+    pending_launch = None
+    log_report = False
 
     def sync(run_id):
         if load_events:
@@ -96,11 +115,20 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
         return event_cache[run_id]
 
     def refresh():
-        nonlocal rows, selected, selected_run, detail, execution_detail, events, report, last_poll
+        nonlocal rows, selected, selected_run, detail, execution_detail, events, report, last_poll, pending_launch
         last_poll = time.monotonic()
         previous = selected_run
         rows = load_runs()
         run_ids = {row["id"] for row in rows}
+        if pending_launch:
+            try:
+                with pending_launch.open(encoding='utf-8', errors='replace') as log:
+                    match = re.search(r'^Run ([a-f0-9]+)$', log.read(4096), re.MULTILINE)
+                if match and match[1] in run_ids:
+                    previous = match[1]
+                    pending_launch = None
+            except OSError:
+                pass
         for run_id in set(event_cache) - run_ids:
             event_cache.pop(run_id, None)
             event_cursors.pop(run_id, None)
@@ -118,11 +146,20 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             detail = False
             execution_detail = False
             events = []
-        if report is not None:
+        if log_report and last_launch_log:
+            with last_launch_log.open(encoding='utf-8', errors='replace') as log:
+                report = '```text\n' + log.read(65536) + '\n```'
+        elif report is not None:
             report = load_report(previous) if match is not None else None
 
     while True:
-        if time.monotonic() - last_poll >= refresh_interval:
+        now = time.monotonic()
+        for process, path in list(launches):
+            code = process.poll()
+            if code is not None:
+                notice = t("Task exited ({code}). Log: {path}", code=code, path=path)
+                launches.remove((process, path))
+        if now - last_poll >= refresh_interval:
             refresh()
         height, width = screen.getmaxyx()
         page = max(1, height - 5)
@@ -156,9 +193,9 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             put(y + h - 1, x, "└" + "─" * (w - 2) + "┘", palette.get(tone, 0), w)
 
         if height < 5 or width < 24:
-            draw(0, "Resize terminal  ·  q Quit")
+            draw(0, t('Resize terminal  ·  q Quit'))
         elif report is not None:
-            draw(0, "Toolbelt / Report", curses.A_BOLD)
+            draw(0, t('Toolbelt / Report'), curses.A_BOLD)
             draw(1, selected_run or "", curses.A_DIM)
             if rendered_report[:2] != (report, width):
                 rendered_report = (report, width, markdown_lines(report, width - 2))
@@ -176,8 +213,8 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                         attribute = palette.get("accent", 0) | (attribute & curses.A_BOLD)
                     put(index, x, text, attribute)
                     x += sum(cell_width(char) for char in text)
-            draw(height - 2, f"Lines {scroll + 1}–{min(scroll + page, len(lines))} of {len(lines)}", curses.A_DIM)
-            draw(height - 1, "↑/↓ Scroll  ·  Esc Back  ·  t Theme  ·  r Refresh  ·  q Quit")
+            draw(height - 2, t("Lines {start}–{end} of {total}", start=scroll + 1, end=min(scroll + page, len(lines)), total=len(lines)), curses.A_DIM)
+            draw(height - 1, t('↑/↓ Scroll  ·  Esc Back  ·  t Theme  ·  r Refresh  ·  q Quit'))
         elif detail and execution_detail and rows:
             run_id = selected_run
             executions = [item for item in project_agents(events, run_id)["executions"]
@@ -185,42 +222,42 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             if executions:
                 selected_execution = min(selected_execution, len(executions) - 1)
                 item = executions[selected_execution]
-                draw(0, "Toolbelt / Execution", curses.A_BOLD)
-                draw(1, f"{run_id} · {item['role'] or 'Unknown role'} / {item['harness'] or 'unknown harness'}",
+                draw(0, t('Toolbelt / Execution'), curses.A_BOLD)
+                draw(1, f"{run_id} · {t(item['role'] or 'Unknown role')} / {t(item['harness'] or 'unknown harness')}",
                      curses.A_DIM)
                 fields = [f"execution_id: {item['execution_id']}", f"attempt_id: {item['attempt_id']}",
                           f"work_id: {item['work_id']}", f"parent_id: {item['parent_id'] or 'unknown'}",
-                          f"status: {item['status']} · liveness: {item['liveness']}",
-                          f"started event: {item['started_event_id']} · {item['started_at']}",
-                          f"finished event: {item['finished_event_id']} · {item['finished_at']}",
-                          f"reported metrics: {item['metrics']}"]
+                          f"{t('status')}: {t(item['status'])} · {t('liveness')}: {t(item['liveness'])}",
+                          f"{t('started event')}: {item['started_event_id']} · {item['started_at']}",
+                          f"{t('finished event')}: {item['finished_event_id']} · {item['finished_at']}",
+                          f"{t('reported metrics')}: {item['metrics']}"]
                 lines = [part for field in fields for part in wrap_terminal(terminal_text(field), width - 1)]
                 scroll = min(scroll, max(0, len(lines) - page))
                 for index, line in enumerate(lines[scroll:scroll + page], 2):
                     draw(index, line)
-                draw(height - 1, "↑/↓ Scroll  ·  ←/→ Execution  ·  Esc Activity  ·  q Quit")
+                draw(height - 1, t('↑/↓ Scroll  ·  ←/→ Execution  ·  Esc Activity  ·  q Quit'))
             else:
-                draw(0, "No execution metadata available · Esc Activity")
+                draw(0, t('No execution metadata available · Esc Activity'))
         elif detail and rows:
             run_id = selected_run
             projection = project_agents(events, run_id)
-            draw(0, "Toolbelt / Run activity", curses.A_BOLD)
-            draw(1, run_id + (f"  ·  role: {role_filter}" if role_filter else ""), curses.A_DIM)
+            draw(0, t('Toolbelt / Run activity'), curses.A_BOLD)
+            draw(1, run_id + (f"  ·  {t('role')}: {t(role_filter)}" if role_filter else ""), curses.A_DIM)
             executions = [item for item in projection["executions"]
                           if not role_filter or item["role"] == role_filter]
-            detail_rows = [f"EXEC · {item['role'] or 'Unknown role'} · {item['harness'] or 'unknown harness'} · "
-                           f"{item['status']} (liveness {item['liveness']}) · {item['work_id']} · "
-                           f"parent {item['parent_id'] or 'unknown'} · metrics {item['metrics']}" for item in executions]
-            detail_rows.append("Recent activity")
-            detail_rows.extend(f"#{event['id']} {event['timestamp']} {event['type']} {event.get('phase', '')}"
+            detail_rows = [f"EXEC · {t(item['role'] or 'Unknown role')} · {t(item['harness'] or 'unknown harness')} · "
+                           f"{t(item['status'])} ({t('liveness')} {t(item['liveness'])}) · {item['work_id']} · "
+                           f"{t('parent')} {item['parent_id'] or t('unknown')} · {t('metrics')} {item['metrics']}" for item in executions]
+            detail_rows.append(t("Recent activity"))
+            detail_rows.extend(f"#{event['id']} {event['timestamp']} {t(event['type'])} {t(event.get('phase', ''))}"
                                for event in events)
             scroll = min(scroll, max(0, len(detail_rows) - page))
             for index, line in enumerate(detail_rows[scroll:scroll + page], 2):
-                draw(index, line, curses.A_BOLD if line == "Recent activity" else 0)
-            draw(height - 1, "↑/↓ Scroll  ·  Enter Execution  ·  p Report  ·  f Role filter  ·  r Refresh  ·  Esc Back  ·  q Quit")
+                draw(index, line, curses.A_BOLD if line == t("Recent activity") else 0)
+            draw(height - 1, t('↑/↓ Scroll  ·  Enter Execution  ·  p Report  ·  f Role filter  ·  r Refresh  ·  Esc Back  ·  q Quit'))
         else:
-            draw(0, "Toolbelt / Runs", curses.A_BOLD)
-            draw(1, f"{refresh_interval:g}s auto · {theme} · " + scope + (f"  ·  role: {role_filter}" if role_filter else ""), curses.A_DIM)
+            draw(0, t('Toolbelt / Runs'), curses.A_BOLD)
+            draw(1, f"{refresh_interval:g}s auto · {theme} · " + scope + (f"  ·  {t('role')}: {t(role_filter)}" if role_filter else ""), curses.A_DIM)
             visible = []
             for row in rows:
                 if not role_filter or not load_events:
@@ -241,12 +278,17 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 first = max(first, selected - page + 1)
                 for index in range(first, min(first + page, len(visible))):
                     row = visible[index]
-                    label = f"{'>' if index == selected else ' '} {row['phase']:<10} {row['workflow']}  {row['request']}"
+                    label = f"{'>' if index == selected else ' '} {t(row['phase']):<14} {row['workflow']}  {row['request']}"
                     draw(index - first + 2, label, curses.A_REVERSE if index == selected else 0)
-                draw(height - 2, f"Run {selected + 1} of {len(visible)}  ·  {visible[selected]['id']}", curses.A_DIM)
+                draw(height - 2, t("Run {index} of {total}  ·  {id}", index=selected + 1, total=len(visible), id=visible[selected]["id"]), curses.A_DIM)
             else:
-                draw(2, "No runs match. Press f to clear the role filter.")
-            draw(height - 1, "↑/↓ Move  ·  Enter Report/Details  ·  p Report  ·  f Role filter  ·  t Theme  ·  r Refresh  ·  q Quit")
+                draw(2, t('No runs match. Press f to clear the role filter.'))
+            if selected_run:
+                compact_executions = project_agents(all_events(selected_run), selected_run)['executions']
+                focus = activity_focus(next((r for r in rows if r['id'] == selected_run), None), compact_executions, language, now)
+                if focus:
+                    draw(1, focus, palette.get('accent', 0) | curses.A_BOLD)
+            draw(height - 1, t('↑/↓ Work · Enter Details · p Report · f Role · t Theme · l Language · n New · e Log · q Quit'))
 
         if width >= 110 and height >= 26 and report is None and not detail and not execution_detail:
             screen.erase()
@@ -256,9 +298,10 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 observed = project_agents(observed_events, current["id"])["executions"]
             else:
                 observed_events, observed = [], []
-            panels = dashboard_panels(visible if not detail else rows, current, observed, observed_events, role_filter)
-            draw(0, " ATB / SOFTWARE FACTORY    Dashboard  ·  " + (current['id'][:12] if current else 'No run selected'), palette.get("accent", 0) | curses.A_BOLD)
-            draw(1, scope, palette.get("muted", 0))
+            panels = dashboard_panels(visible if not detail else rows, current, observed, observed_events, role_filter, language, now)
+            draw(0, " ATB / " + t("SOFTWARE FACTORY") + "    " + t("Dashboard") + " · " + (current['id'][:12] if current else t("No run selected")), palette.get("accent", 0) | curses.A_BOLD)
+            focus = activity_focus(current, observed, language, now)
+            draw(1, focus if focus else t(scope), palette.get("phase:" + current["phase"] if focus else "muted", 0))
             half = (width - 3) // 2
             top_height = (height - 6) // 2
             bottom_height = height - top_height - 6
@@ -267,14 +310,85 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 x = 0 if index % 2 == 0 else half + 1
                 h = top_height if index < 2 else bottom_height
                 if index == 0 and len(content) > h - 2:
-                    start = max(0, selected - h + 5)
-                    content = content[:2] + content[2 + start:]
+                    header_count = 3 if activity_focus(current, observed, language, now) else 2
+                    start = max(0, selected - (h - 2 - header_count) + 1)
+                    content = content[:header_count] + content[header_count + start:]
                 panel(y, x, h, half, title, content, ("accent", "good", "warn", "accent")[index])
-            draw(height - 2, f" Auto {refresh_interval:g}s  ·  theme {theme}  ·  role {role_filter or 'all'}", palette.get("muted", 0))
-            draw(height - 1, " ↑/↓ Work  ·  Enter Details  ·  p Report  ·  f Role  ·  t Theme  ·  r Refresh  ·  q Quit")
+            draw(height - 2, t("Auto {seconds}s · theme {theme} · role {role} · {language}", seconds=f"{refresh_interval:g}", theme=theme, role=t(role_filter or "all"), language=language), palette.get("muted", 0))
+            draw(height - 1, t('↑/↓ Work · Enter Details · p Report · f Role · t Theme · l Language · n New · e Log · q Quit'))
+
+        if notice and modal is None:
+            draw(height - 2, notice, palette.get('warn', 0))
+        if modal is not None:
+            labels = ['Repository (current TUI scope)', 'Request', 'Workflow', 'Test command (blank: project default)']
+            content = []
+            for index, (label, value) in enumerate(zip(labels, modal)):
+                content.extend([(t(label), 'muted'), (('> ' if modal_field == index else '  ') + value[-max(1, min(width - 10, 90)):], 'accent' if modal_field == index else '')])
+            content.extend([(t('Isolated worktree from committed HEAD; HIL off.'), 'muted'),
+                            (('> ' if modal_field == 4 else '  ') + t('Start task'), 'good'),
+                            (notice, 'warn'), (t('Tab/↑/↓ Field · Enter Next/Start · Esc Cancel'), 'muted')])
+            if width >= 50 and height >= 18:
+                w = min(width - 4, 98)
+                for y in range((height - 16) // 2, (height - 16) // 2 + 16):
+                    put(y, (width - w) // 2, ' ' * w, palette.get('', 0), w)
+                panel((height - 16) // 2, (width - w) // 2, 16, w, t('New task'), content, 'accent')
+            else:
+                screen.erase()
+                draw(0, t('Resize terminal  ·  q Quit'))
 
         screen.refresh()
-        key = screen.getch()
+        try:
+            value = screen.get_wch() if hasattr(screen, 'get_wch') else screen.getch()
+            key = ord(value) if isinstance(value, str) else value
+        except curses.error:
+            key = -1
+        if modal is not None:
+            if key == 27:
+                modal, notice = None, ''
+            elif key in (9, curses.KEY_DOWN):
+                modal_field = (modal_field + 1) % 5
+            elif key in (curses.KEY_UP, getattr(curses, 'KEY_BTAB', 353)):
+                modal_field = (modal_field - 1) % 5
+            elif key in (10, 13, curses.KEY_ENTER):
+                if modal_field < 4:
+                    modal_field += 1
+                else:
+                    try:
+                        if not modal[0].strip() or not modal[1].strip():
+                            raise ValueError(t('Repository and request are required.'))
+                        process, path = launch_task(*modal)
+                        launches.append((process, path))
+                        pending_launch = last_launch_log = path
+                        notice = t('Task launched. Log: {path}', path=path)
+                        modal, report, detail, execution_detail = None, None, False, False
+                        log_report = False
+                        role_filter = None
+                        refresh()
+                    except (OSError, ValueError) as error:
+                        notice = t('Cannot launch: {error}', error=error)
+            elif key in (127, 8, getattr(curses, 'KEY_BACKSPACE', 263)) and 0 < modal_field < 4:
+                modal[modal_field] = modal[modal_field][:-1]
+            elif 0 < modal_field < 4 and (isinstance(value, str) if hasattr(screen, 'get_wch') else key < 256) and 0 <= key <= 0x10ffff and chr(key).isprintable() and len(modal[modal_field]) < 10000:
+                modal[modal_field] += chr(key)
+            continue
+        if key == ord('e') and last_launch_log:
+            try:
+                with last_launch_log.open(encoding='utf-8', errors='replace') as log:
+                    report = '```text\n' + log.read(65536) + '\n```'
+                log_report = True
+                scroll = 0
+            except OSError as error:
+                notice = str(error)
+            continue
+        if key == ord('n'):
+            if launch_task:
+                modal, modal_field, notice = [launch_repo, '', 'sdlc', ''], 1, ''
+            else:
+                notice = t('New task unavailable in this view.')
+            continue
+        if key == ord('l'):
+            language = LANGUAGES[(LANGUAGES.index(language) + 1) % len(LANGUAGES)]
+            continue
         if key == ord("t"):
             names = list(THEMES)
             theme = names[(names.index(theme) + 1) % len(names)]
@@ -287,6 +401,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
         if key == 27:
             if report is not None:
                 report = None
+                log_report = False
             elif execution_detail:
                 execution_detail = False
                 scroll = 0
@@ -306,11 +421,12 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             role_filter = options[(options.index(role_filter) + 1) % len(options)] if role_filter in options else None
         elif key == ord("p") and rows and selected_run and report is None:
             report = load_report(selected_run)
+            log_report = False
             scroll = 0
         elif key in (10, 13, curses.KEY_ENTER) and visible and selected_run and not detail and report is None:
             selected_run = visible[selected]["id"]
             detail, scroll = True, 0
-            events = sync(selected_run)
+            events = all_events(selected_run)
         elif key in (10, 13, curses.KEY_ENTER) and detail and not execution_detail and report is None:
             executions = [item for item in project_agents(events, selected_run)["executions"]
                           if not role_filter or item["role"] == role_filter]
@@ -336,7 +452,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 scroll = max(0, scroll + step)
 
 
-def run_tui(load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight"):
+def run_tui(load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo=""):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError("atb tui requires an interactive terminal. Use atb runs or atb report for text output.")
     try:
@@ -344,6 +460,6 @@ def run_tui(load_runs, load_report, scope, load_events=None, refresh_interval=1.
     except ImportError as error:
         raise ValueError("Python curses support is required for atb tui") from error
     try:
-        return curses.wrapper(lambda screen: browse(curses, screen, load_runs, load_report, scope, load_events, refresh_interval, theme))
+        return curses.wrapper(lambda screen: browse(curses, screen, load_runs, load_report, scope, load_events, refresh_interval, theme, language, launch_task, launch_repo))
     except curses.error as error:
         raise ValueError(f"Cannot use this terminal: {error}") from error

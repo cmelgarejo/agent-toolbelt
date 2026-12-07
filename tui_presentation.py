@@ -3,14 +3,51 @@ from pathlib import Path
 import io
 import math
 import tomllib
+import time
+from datetime import datetime, timezone
+from tui_i18n import tr, resolve_language, local_number
+from recipes import RECIPES
 
 from rich.console import Console
 from rich.markdown import Markdown
 
-THEMES = ("midnight", "ember", "light", "terminal")
+THEME_COLORS = {
+    'midnight': (17, 252, (6, 2, 3, 1)),
+    'ember': (52, 252, (3, 2, 5, 1)),
+    'light': (255, 235, (4, 2, 5, 1)),
+    'terminal': (-1, 252, (6, 2, 3, 1)),
+    'aurora': (234, 255, (117, 120, 222, 204)),
+    'ocean': (233, 253, (81, 121, 215, 203)),
+    'neon': (232, 255, (213, 118, 227, 197)),
+}
+THEMES = tuple(THEME_COLORS)
+PHASE_COLORS = {
+    'aurora': (117, 183, 120, 222, 210, 159),
+    'ocean': (81, 111, 121, 215, 183, 159),
+    'neon': (213, 81, 118, 227, 203, 147),
+}
+PHASES = ('plan', 'design', 'implement', 'test', 'review', 'document')
 
 
-def preferences(repo, refresh=None, theme=None):
+def activity_focus(selected, executions, language='en', tick=None):
+    if not selected or selected.get('phase') in ('completed', 'done', 'abandoned'):
+        return None
+    active = next((e for e in reversed(executions) if e['phase'] == selected.get('phase') and e['status'] == 'running'), None)
+    if active is None:
+        return None
+    elapsed = ''
+    try:
+        start = datetime.fromisoformat(active['started_at']).replace(tzinfo=timezone.utc)
+        seconds = max(0, int((datetime.now(timezone.utc) - start).total_seconds()))
+        elapsed = f' {seconds // 60:02}:{seconds % 60:02}'
+    except (ValueError, TypeError, KeyError):
+        pass
+    frame = '|/-\\'[int((time.monotonic() if tick is None else tick) * 4) % 4]
+    return f"{frame} {tr('Observed start', language)}: {tr(active['phase'], language)} · {active.get('harness') or '?'}{elapsed}"
+
+
+
+def preferences(repo, refresh=None, theme=None, language=None):
     config = {}
     for parent in (Path(repo), *Path(repo).parents):
         path = parent / 'atb.toml'
@@ -26,7 +63,8 @@ def preferences(repo, refresh=None, theme=None):
         raise ValueError('TUI refresh_interval must be between 0.25 and 60 seconds')
     if not isinstance(chosen, str) or chosen not in THEMES:
         raise ValueError('TUI theme must be one of: ' + ', '.join(THEMES))
-    return {'refresh_interval': float(interval), 'theme': chosen}
+    return {'refresh_interval': float(interval), 'theme': chosen,
+            'language': resolve_language(language if language is not None else config.get('language'))}
 
 
 def markdown_lines(text, width):
@@ -64,34 +102,40 @@ def meter(value, maximum, width=16):
     return '█' * min(width, filled) + '░' * max(0, width - filled)
 
 
-def dashboard_panels(rows, selected, executions, events, role_filter=None):
+def dashboard_panels(rows, selected, executions, events, role_filter=None, language="en", tick=None):
     """Content for a selected run, with measured evidence only."""
+    t = lambda message: tr(message, language)
+    n = lambda value: local_number(value, language)
     visible = [e for e in executions if not role_filter or e['role'] == role_filter]
     workflow = selected.get('workflow', '') if selected else ''
-    recipes = {
-        'sdlc': ['plan', 'implement', 'test', 'review', 'document'],
-        'sdlc-design': ['plan', 'design', 'implement', 'test', 'review', 'document'],
-    }
-    phases = recipes.get(workflow, list(dict.fromkeys(e['phase'] for e in executions if e.get('phase'))))
-    if selected and selected.get('phase') not in phases and selected.get('phase') not in ('done', 'abandoned'):
+    phases = list(RECIPES.get(workflow, dict.fromkeys(e['phase'] for e in executions if e.get('phase'))))
+    if selected and selected.get('phase') not in phases and selected.get('phase') not in ('completed', 'done', 'abandoned'):
         phases.append(selected['phase'])
+    saved_recipe = next((e.get('recipe', {}) for e in events if e['type'] == 'started'), {})
+    if saved_recipe.get('phases'):
+        phases = list(saved_recipe['phases'])
     current = selected.get('phase', '') if selected else ''
-    flow = [('[' + p + ']' if p == current else p) for p in phases]
+    flow = [('[' + t(p) + ']' if p == current else t(p)) for p in phases]
     work = [('SDLC  ' + ' > '.join(flow[:3]), 'accent'),
             ('      ' + ' > '.join(flow[3:]), 'accent')]
+    focus = activity_focus(selected, executions, language, tick)
+    if focus:
+        work.append((focus, 'phase:' + current))
     for row in rows:
-        work.append((f"{'>' if selected and row['id'] == selected['id'] else ' '} {row['phase']:<10} {row['request']}", 'accent' if selected and row['id'] == selected['id'] else ''))
-    actors = [('ROLE / HARNESS              STATE', 'muted')]
+        work.append((f"{'>' if selected and row['id'] == selected['id'] else ' '} {t(row['phase']):<14} {row['request']}", 'phase:' + row['phase'] if selected and row['id'] == selected['id'] else ''))
+    actors = [(t('ROLE / HARNESS              STATE'), 'muted')]
     for e in reversed(visible):
         m = e['metrics']
         duration = f"{m['duration_ms'] / 1000:.1f}s" if m.get('duration_ms') is not None else '—'
+        if language != 'en':
+            duration = duration.replace('.', ',')
         state = e['status']
         tone = 'good' if state == 'accepted' else 'warn' if state == 'running' else 'bad'
-        actors.append((f"{e['role'] or 'Unknown':<16} {e['harness'] or '?':<9} {state}", tone))
-        actors.append((f"  {duration} · tokens {number(token_total(m.get('tokens')))}", 'muted'))
+        actors.append((f"{t(e['role'] or 'Unknown'):<16} {e['harness'] or '?':<9} {t(state)}", 'phase:' + (e.get('phase') or '')))
+        actors.append((f"  {duration} · tokens {n(token_total(m.get('tokens')))}", 'muted'))
     if not visible:
-        actors.append(('No observed executions yet.', 'muted'))
-    actors.append(('Running = recorded start; liveness unknown.', 'muted'))
+        actors.append((t('No observed executions yet.'), 'muted'))
+    actors.append((t('Running = recorded start; liveness unknown.'), 'muted'))
     totals = []
     for phase in dict.fromkeys(e['phase'] for e in visible):
         group = [e for e in visible if e['phase'] == phase]
@@ -99,15 +143,15 @@ def dashboard_panels(rows, selected, executions, events, role_filter=None):
         tokens = [token_total(e['metrics'].get('tokens')) for e in group]
         tokens = [n for n in tokens if n is not None]
         totals.append((phase, sum(durations) if durations else None, sum(tokens) if tokens else None))
-    metrics = [('PHASE          DURATION / REPORTED TOKENS', 'muted')]
+    metrics = [(t('PHASE          DURATION / REPORTED TOKENS'), 'muted')]
     max_time = max([t or 0 for _, t, _ in totals] or [0])
     max_tokens = max([n or 0 for _, _, n in totals] or [0])
     for phase, duration, tokens in totals:
-        metrics.extend([(f"{phase or '?':<12} {meter(duration, max_time)} {number(duration / 1000) + 's' if duration is not None else 'unavailable'}", 'accent'),
-                        (f"{'tokens':<12} {meter(tokens, max_tokens)} {number(tokens)}", 'good')])
+        metrics.extend([(f"{t(phase or '?'):<14} {meter(duration, max_time)} {n(duration / 1000) + 's' if duration is not None else t('unavailable')}", 'phase:' + (phase or '')),
+                        (f"{'tokens':<12} {meter(tokens, max_tokens)} {n(tokens)}", 'good')])
     if not totals:
-        metrics.append(('Metrics appear after a harness reports them.', 'muted'))
-    activity = [(f"#{e['id']} {e.get('timestamp', '')} {e['type']} {e.get('phase', '')}", '') for e in reversed(events[-12:])]
+        metrics.append((t('Metrics appear after a harness reports them.'), 'muted'))
+    activity = [(f"#{e['id']} {e.get('timestamp', '')} {t(e['type'])} {t(e.get('phase', ''))}", '') for e in reversed(events[-12:])]
     if not activity:
-        activity = [('No activity recorded. Start a workflow in another terminal.', 'muted')]
-    return [('Work queue', work), ('Observed roles', actors), ('Phase metrics', metrics), ('Recent activity', activity)]
+        activity = [(t('No activity recorded. Start a workflow in another terminal.'), 'muted')]
+    return [(t('Work queue'), work), (t('Observed roles'), actors), (t('Phase metrics'), metrics), (t('Recent activity'), activity)]

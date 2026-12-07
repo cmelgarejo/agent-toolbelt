@@ -516,3 +516,41 @@ for the selected run (or every run while a role filter requires discovery).
 Running means a recorded launch without a finish; it does not prove liveness.
 Duration and tokens are reported measurements; absent counts stay unavailable,
 and partial provider counts are not estimates of total cost.
+
+### Themes, languages, and new tasks
+
+Three additional dark palettes (`aurora`, `ocean`, `neon`) use distinct colors
+for planning, design, implementation, testing, review, and documentation. Phase
+names remain visible for terminals without color. Press `t` to cycle themes.
+
+```sh
+atb tui --theme aurora --language es
+atb tui --theme ocean --language pt-BR
+atb tui --theme neon --language en
+```
+
+Set `language = "es"` (or `"en"`, `"pt-BR"`, `"auto"`) in `[tui]` for a
+persistent choice. CLI overrides TOML; `auto` uses `LC_ALL`, `LC_MESSAGES`, then
+`LANG`, falling back to English. `l` changes the language for the current
+session. Controls, phases, roles, states, and number separators are localized;
+requests, agent-authored reports and raw log contents retain their original text.
+An animated indicator and elapsed time since an observed launch highlight the
+selected run's current harness phase before the result is available. This is
+not a process heartbeat: an interrupted external process can leave a recorded
+start without a finish. Tokens still appear only when the provider reports them.
+
+Press `n` to create a task without another terminal. The form shows the current
+repository and lets you enter the request, workflow name, and test command
+(blank inherits project configuration). Use Tab or arrows between fields,
+Enter to advance, then Enter on **Start task** to launch; Esc cancels. The repo
+field is fixed to the current TUI scope. With `--all`, the launch target remains
+the checkout where you opened the TUI (or use `--repo` explicitly).
+
+The worker runs the installed ATB entry point in a new isolated Git worktree,
+using committed HEAD. Commit required project configuration before launching.
+Harnesses/skills come from project settings; HIL remains off. Logs live under
+`TOOLBELT_HOME/tui-launches`, outside the checkout. `e` opens the latest launch
+log, including startup errors. The new run becomes selected once it is saved;
+launching clears the role filter so it cannot hide the new Planner execution.
+Closing the TUI leaves launched workers running. The form requires at least
+50 columns and 18 rows. The same keyboard controls work in all languages.

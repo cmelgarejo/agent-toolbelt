@@ -79,7 +79,7 @@ class TerminalUITest(unittest.TestCase):
         reports = []
         report_body = "# Report\n" + "\n".join(f"report line {i}" for i in range(1, 13))
         browse(Curses, screen, lambda: [run], lambda task: reports.append(task) or report_body, "repo", load_events)
-        self.assertEqual(seen_cursors, [0, 1, 3])
+        self.assertEqual(seen_cursors, [0, 1])
         self.assertEqual(reports, ["run-a"])
         output = "\n".join(screen.lines)
         self.assertIn("Developer", output)
@@ -294,7 +294,7 @@ class TerminalUITest(unittest.TestCase):
                             self.assertIn(fragment, output)
                             return output
 
-                        wait_for(b"Enter Report")
+                        wait_for(b"Enter Details")
                         master.write(b"j\r")
                         wait_for(b"Recent activity")
                         master.write(b"p")
@@ -302,7 +302,7 @@ class TerminalUITest(unittest.TestCase):
                         master.write(b"\x1b")
                         wait_for(b"Recent activity")
                         master.write(b"\x1b")
-                        wait_for(b"Enter Report")
+                        wait_for(b"Enter Details")
                         master.write(b"q")
 
                         # Curses can wait for pending terminal output while
@@ -329,8 +329,8 @@ class PresentationTest(unittest.TestCase):
             repo = Path(directory)
             (repo / 'atb.toml').write_text('[tui]\ntheme="ember"\nrefresh_interval=0.25\n')
             (repo / 'nested').mkdir()
-            self.assertEqual(preferences(repo / 'nested'), {'theme': 'ember', 'refresh_interval': .25})
-            self.assertEqual(preferences(repo, 2, 'light'), {'theme': 'light', 'refresh_interval': 2.})
+            self.assertEqual(preferences(repo / 'nested'), {'theme': 'ember', 'refresh_interval': .25, 'language': 'en'})
+            self.assertEqual(preferences(repo, 2, 'light'), {'theme': 'light', 'refresh_interval': 2., 'language': 'en'})
             for invalid in (0, -1, float('nan'), 100, True):
                 with self.assertRaises(ValueError):
                     preferences(repo, invalid)

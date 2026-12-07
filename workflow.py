@@ -20,6 +20,8 @@ from agent_events import ROLE_BY_PHASE, project_agents
 from factory_runtime import add_cli as add_factory_cli, dispatch_factory, ensure_factory_schema
 from reporting import PR_FIELDS, render_report
 from terminal_ui import run_tui
+from tui_presentation import THEMES
+from tui_i18n import LANGUAGES
 from publication import run_pr
 from pr_review import run_pr_review
 from office_watch import watch_office
@@ -123,7 +125,8 @@ def run(render):
     listing = commands.add_parser("runs", help="List runs for a checkout")
     terminal = commands.add_parser("tui", help="Browse saved runs in the terminal")
     terminal.add_argument("--refresh", type=float, metavar="SECONDS", help="Poll interval, 0.25–60 seconds (default: 1)")
-    terminal.add_argument("--theme", choices=("midnight", "ember", "light", "terminal"), help="Dashboard color theme")
+    terminal.add_argument("--theme", choices=THEMES, help="Dashboard color theme")
+    terminal.add_argument("--language", choices=(*LANGUAGES, "auto"), help="TUI language (default: system locale)")
     for command in (listing, terminal):
         scope = command.add_mutually_exclusive_group()
         scope.add_argument("--repo", type=Path, help="Target checkout (default: current checkout)")
@@ -744,8 +747,11 @@ def browse_runs(home, args):
                          **json.loads(row["data"])) for row in rows]
 
     from tui_presentation import preferences
-    options = preferences(repo, args.refresh, args.theme)
-    return run_tui(load_runs, load_report, "All projects" if args.all else str(repo), load_events, **options)
+    options = preferences(repo, args.refresh, args.theme, args.language)
+    from tui_tasks import launch_task
+    launcher = lambda repository, request, workflow, check: launch_task(home, repository, request, workflow, check)
+    return run_tui(load_runs, load_report, "All projects" if args.all else str(repo), load_events,
+                   launch_task=launcher, launch_repo=str(repo), **options)
 
 
 def record_publication(db, task, commit, target, branch):
