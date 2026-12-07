@@ -7,8 +7,10 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 
+from atb_resources import resource_root
 
-DEFAULT_CONFIG = Path(__file__).with_name("atb.toml")
+
+DEFAULT_CONFIG = resource_root() / "atb.toml"
 MAX_REMOTE_BYTES = 256 * 1024
 
 

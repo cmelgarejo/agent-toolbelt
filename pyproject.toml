@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-toolbelt"
+version = "0.1.0"
+description = "Run and resume software development workflows with coding agents"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "windows-curses>=2.4; platform_system == 'Windows'",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development",
+]
+
+[project.scripts]
+atb = "agent_toolbelt.cli:main"
+
+[tool.setuptools]
+packages = ["agent_toolbelt"]
+include-package-data = true
