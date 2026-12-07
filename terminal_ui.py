@@ -1,7 +1,9 @@
-"""Read-only terminal browser for saved runs."""
+"""Read-only terminal browser for saved runs and observed executions."""
 
 import sys
 import unicodedata
+
+from agent_events import project_agents
 
 
 def terminal_text(text):
@@ -28,19 +30,45 @@ def wrap_terminal(line, width):
     return result
 
 
-def browse(curses, screen, load_runs, load_report, scope):
+def browse(curses, screen, load_runs, load_report, scope, load_events=None):
     screen.keypad(True)
     try:
         curses.curs_set(0)
     except curses.error:
         pass
-
     rows = load_runs()
     selected, first, scroll = 0, 0, 0
     report = None
+    detail = False
+    events = []
+    event_cache = {}
+    event_cursors = {}
+    role_filter = None
+    selected_run = None
+    execution_detail = False
+    selected_execution = 0
+
+    def sync(run_id):
+        if load_events:
+            cursor = event_cursors.get(run_id, 0)
+            added = load_events(run_id, cursor)
+            cached = event_cache.setdefault(run_id, [])
+            cached.extend(added)
+            if added:
+                event_cursors[run_id] = max(cursor, max(event["id"] for event in added))
+            else:
+                event_cursors.setdefault(run_id, cursor)
+        return event_cache.get(run_id, [])
+
+    def all_events(run_id):
+        if run_id not in event_cache:
+            return sync(run_id)
+        return event_cache[run_id]
+
     while True:
         height, width = screen.getmaxyx()
-        page = max(1, height - 4)
+        page = max(1, height - 5)
+        visible = []
         screen.erase()
 
         def draw(y, content, style=0):
@@ -49,65 +77,168 @@ def browse(curses, screen, load_runs, load_report, scope):
                 try:
                     screen.addstr(y, 0, line, style)
                 except curses.error:
-                    # A resize may invalidate the coordinates between measuring and drawing.
                     pass
 
         if height < 5 or width < 24:
             draw(0, "Resize terminal  ·  q Quit")
-        elif report is None:
-            draw(0, "Toolbelt / Runs", curses.A_BOLD)
-            draw(1, scope, curses.A_DIM)
-            if rows:
-                first = min(first, selected)
-                first = max(first, selected - page + 1)
-                for index in range(first, min(first + page, len(rows))):
-                    row = rows[index]
-                    marker = ">" if index == selected else " "
-                    label = f"{marker} {row['phase']:<10} {row['workflow']}  {row['request']}"
-                    draw(index - first + 2, label, curses.A_REVERSE if index == selected else 0)
-                draw(height - 2, f"Run {selected + 1} of {len(rows)}  ·  {rows[selected]['id']}", curses.A_DIM)
-            else:
-                draw(2, "No runs found. Start a run or use --all.")
-            draw(height - 1, "↑/↓ Move  ·  Enter Report  ·  r Refresh  ·  q Quit")
-        else:
+        elif report is not None:
             draw(0, "Toolbelt / Report", curses.A_BOLD)
-            draw(1, rows[selected]["id"], curses.A_DIM)
+            draw(1, selected_run or "", curses.A_DIM)
             lines = [part for line in report.splitlines()
                      for part in wrap_terminal(terminal_text(line), width - 1)]
             scroll = min(scroll, max(0, len(lines) - page))
             for index, line in enumerate(lines[scroll:scroll + page], 2):
                 draw(index, line, curses.A_BOLD if line.startswith("#") else 0)
-            draw(height - 2, f"Lines {scroll + 1}–{min(scroll + page, len(lines))} of {len(lines)}",
-                 curses.A_DIM)
-            draw(height - 1, "↑/↓ Scroll  ·  PgUp/PgDn  ·  Esc Back  ·  r Refresh  ·  q Quit")
+            draw(height - 2, f"Lines {scroll + 1}–{min(scroll + page, len(lines))} of {len(lines)}", curses.A_DIM)
+            draw(height - 1, "↑/↓ Scroll  ·  Esc Back  ·  r Refresh  ·  q Quit")
+        elif detail and execution_detail and rows:
+            run_id = selected_run
+            executions = [item for item in project_agents(events, run_id)["executions"]
+                          if not role_filter or item["role"] == role_filter]
+            if executions:
+                selected_execution = min(selected_execution, len(executions) - 1)
+                item = executions[selected_execution]
+                draw(0, "Toolbelt / Execution", curses.A_BOLD)
+                draw(1, f"{run_id} · {item['role'] or 'Unknown role'} / {item['harness'] or 'unknown harness'}",
+                     curses.A_DIM)
+                fields = [f"execution_id: {item['execution_id']}", f"attempt_id: {item['attempt_id']}",
+                          f"work_id: {item['work_id']}", f"parent_id: {item['parent_id'] or 'unknown'}",
+                          f"status: {item['status']} · liveness: {item['liveness']}",
+                          f"started event: {item['started_event_id']} · {item['started_at']}",
+                          f"finished event: {item['finished_event_id']} · {item['finished_at']}",
+                          f"reported metrics: {item['metrics']}"]
+                lines = [part for field in fields for part in wrap_terminal(terminal_text(field), width - 1)]
+                scroll = min(scroll, max(0, len(lines) - page))
+                for index, line in enumerate(lines[scroll:scroll + page], 2):
+                    draw(index, line)
+                draw(height - 1, "↑/↓ Scroll  ·  ←/→ Execution  ·  Esc Activity  ·  q Quit")
+            else:
+                draw(0, "No execution metadata available · Esc Activity")
+        elif detail and rows:
+            run_id = selected_run
+            projection = project_agents(events, run_id)
+            draw(0, "Toolbelt / Run activity", curses.A_BOLD)
+            draw(1, run_id + (f"  ·  role: {role_filter}" if role_filter else ""), curses.A_DIM)
+            executions = [item for item in projection["executions"]
+                          if not role_filter or item["role"] == role_filter]
+            detail_rows = [f"EXEC · {item['role'] or 'Unknown role'} · {item['harness'] or 'unknown harness'} · "
+                           f"{item['status']} (liveness {item['liveness']}) · {item['work_id']} · "
+                           f"parent {item['parent_id'] or 'unknown'} · metrics {item['metrics']}" for item in executions]
+            detail_rows.append("Recent activity")
+            detail_rows.extend(f"#{event['id']} {event['timestamp']} {event['type']} {event.get('phase', '')}"
+                               for event in events)
+            scroll = min(scroll, max(0, len(detail_rows) - page))
+            for index, line in enumerate(detail_rows[scroll:scroll + page], 2):
+                draw(index, line, curses.A_BOLD if line == "Recent activity" else 0)
+            draw(height - 1, "↑/↓ Scroll  ·  Enter Execution  ·  p Report  ·  f Role filter  ·  r Refresh  ·  Esc Back  ·  q Quit")
+        else:
+            draw(0, "Toolbelt / Runs", curses.A_BOLD)
+            draw(1, scope + (f"  ·  role: {role_filter}" if role_filter else ""), curses.A_DIM)
+            visible = []
+            for row in rows:
+                if not role_filter or not load_events:
+                    visible.append(row)
+                else:
+                    observed = project_agents(all_events(row["id"]), row["id"])["executions"]
+                    if any(item["role"] == role_filter for item in observed):
+                        visible.append(row)
+            current_id = selected_run or (rows[selected]["id"] if rows else None)
+            selected = next((i for i, row in enumerate(visible) if row["id"] == current_id),
+                            min(selected, max(0, len(visible) - 1)))
+            if visible:
+                selected_run = visible[selected]["id"]
+            else:
+                selected_run = None
+            if visible:
+                first = min(first, selected)
+                first = max(first, selected - page + 1)
+                for index in range(first, min(first + page, len(visible))):
+                    row = visible[index]
+                    label = f"{'>' if index == selected else ' '} {row['phase']:<10} {row['workflow']}  {row['request']}"
+                    draw(index - first + 2, label, curses.A_REVERSE if index == selected else 0)
+                draw(height - 2, f"Run {selected + 1} of {len(visible)}  ·  {visible[selected]['id']}", curses.A_DIM)
+            else:
+                draw(2, "No runs match. Press f to clear the role filter.")
+            draw(height - 1, "↑/↓ Move  ·  Enter Report/Details  ·  p Report  ·  f Role filter  ·  r Refresh  ·  q Quit")
 
         screen.refresh()
         key = screen.getch()
         if key in (ord("q"), ord("Q")):
             return 0
-        if key == 27 and report is not None:
-            report = None
+        if key == 27:
+            if report is not None:
+                report = None
+            elif execution_detail:
+                execution_detail = False
+                scroll = 0
+            elif detail:
+                detail = False
         elif key == ord("r"):
-            previous = rows[selected]["id"] if rows else None
+            previous = selected_run
             rows = load_runs()
-            match = next((index for index, row in enumerate(rows) if row["id"] == previous), None)
+            run_ids = {row["id"] for row in rows}
+            for run_id in set(event_cache) - run_ids:
+                event_cache.pop(run_id, None)
+                event_cursors.pop(run_id, None)
+            if role_filter and not detail:
+                for row in rows:
+                    sync(row["id"])
+            elif previous in run_ids:
+                sync(previous)
+            match = next((i for i, row in enumerate(rows) if row["id"] == previous), None)
             selected = match if match is not None else min(selected, max(0, len(rows) - 1))
+            selected_run = rows[selected]["id"] if rows else None
+            if detail and rows and selected_run == previous:
+                events = event_cache.get(previous, [])
+            elif detail:
+                detail = False
+                execution_detail = False
+                events = []
             if report is not None:
                 report = load_report(previous) if match is not None else None
-        elif key in (10, 13, curses.KEY_ENTER) and rows and report is None:
-            report = load_report(rows[selected]["id"])
+        elif key == ord("f") and report is None:
+            if detail and rows:
+                roles = sorted({item["role"] for item in project_agents(events, selected_run)["executions"]
+                                if item["role"]})
+            else:
+                roles = sorted({item["role"] for row in rows if load_events
+                                for item in project_agents(all_events(row["id"]), row["id"])["executions"]
+                                if item["role"]})
+            options = [None, *roles]
+            role_filter = options[(options.index(role_filter) + 1) % len(options)] if role_filter in options else None
+        elif key == ord("p") and rows and selected_run and report is None:
+            report = load_report(selected_run)
+            scroll = 0
+        elif key in (10, 13, curses.KEY_ENTER) and visible and selected_run and not detail and report is None:
+            selected_run = visible[selected]["id"]
+            detail, scroll = True, 0
+            events = sync(selected_run)
+        elif key in (10, 13, curses.KEY_ENTER) and detail and not execution_detail and report is None:
+            executions = [item for item in project_agents(events, selected_run)["executions"]
+                          if not role_filter or item["role"] == role_filter]
+            if executions and scroll < len(executions):
+                selected_execution = scroll
+                execution_detail, scroll = True, 0
+        elif execution_detail and key in (curses.KEY_LEFT, curses.KEY_RIGHT) and report is None:
+            executions = [item for item in project_agents(events, selected_run)["executions"]
+                          if not role_filter or item["role"] == role_filter]
+            selected_execution = max(0, min(selected_execution + (1 if key == curses.KEY_RIGHT else -1),
+                                            len(executions) - 1))
             scroll = 0
         else:
-            steps = {curses.KEY_UP: -1, ord("k"): -1, curses.KEY_DOWN: 1, ord("j"): 1,
-                     curses.KEY_PPAGE: -page, curses.KEY_NPAGE: page}
-            step = steps.get(key, 0)
-            if report is None:
-                selected = max(0, min(selected + step, len(rows) - 1))
-            else:
+            step = {curses.KEY_UP: -1, ord("k"): -1, curses.KEY_DOWN: 1, ord("j"): 1,
+                    curses.KEY_PPAGE: -page, curses.KEY_NPAGE: page}.get(key, 0)
+            if report is not None:
+                scroll = max(0, scroll + step)
+            elif not detail:
+                selected = max(0, min(selected + step, max(0, len(visible) - 1)))
+                if visible:
+                    selected_run = visible[selected]["id"]
+            elif detail and step:
                 scroll = max(0, scroll + step)
 
 
-def run_tui(load_runs, load_report, scope):
+def run_tui(load_runs, load_report, scope, load_events=None):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError("atb tui requires an interactive terminal. Use atb runs or atb report for text output.")
     try:
@@ -115,6 +246,6 @@ def run_tui(load_runs, load_report, scope):
     except ImportError as error:
         raise ValueError("Python curses support is required for atb tui") from error
     try:
-        return curses.wrapper(lambda screen: browse(curses, screen, load_runs, load_report, scope))
+        return curses.wrapper(lambda screen: browse(curses, screen, load_runs, load_report, scope, load_events))
     except curses.error as error:
         raise ValueError(f"Cannot use this terminal: {error}") from error

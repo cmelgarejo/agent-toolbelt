@@ -709,7 +709,17 @@ def browse_runs(home, args):
                 return "Run no longer available. Press Esc to return to the list."
             return render_report(run_status(row, run_history(db, task)))
 
-    return run_tui(load_runs, load_report, "All projects" if args.all else str(repo))
+    def load_events(task, after_id):
+        if not path.is_file():
+            return []
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute("SELECT id,kind,timestamp,data FROM events WHERE task=? AND id>? ORDER BY id",
+                              (task, after_id))
+            return [dict(id=row["id"], type=row["kind"], timestamp=row["timestamp"],
+                         **json.loads(row["data"])) for row in rows]
+
+    return run_tui(load_runs, load_report, "All projects" if args.all else str(repo), load_events)
 
 
 def record_publication(db, task, commit, target, branch):
