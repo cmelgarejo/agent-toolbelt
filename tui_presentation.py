@@ -57,7 +57,17 @@ def task_status(selected, executions, events, language, tick):
         return None
     phase = selected['phase']
     if phase not in ('completed', 'done'):
-        return activity_focus(selected, executions, language, tick) or tr(phase, language)
+        focus = activity_focus(selected, executions, language, tick)
+        if focus:
+            return focus
+        latest = next((event for event in reversed(events)
+                       if event.get('phase') == phase and event['type'] in
+                       ('attempt_started', 'attempt_finished')), {})
+        if latest.get('outcome') == 'failed':
+            diagnostic = latest.get('diagnostic')
+            label = f"{tr('failed', language)} · {tr(phase, language)}"
+            return f"{label} · {diagnostic}" if diagnostic else label
+        return tr(phase, language)
     started = next((event for event in events if event['type'] == 'started'), {})
     finished = next((event for event in reversed(events)
                      if event['type'] in ('handoff', 'phase_finished', 'attempt_finished')

@@ -327,7 +327,10 @@ def handoff_details(result, phase, skills=None):
         else:
             valid = isinstance(value, str) and bool(value.strip()) and len(value) <= (20000 if name == "markdown" else 1000)
         if not valid:
-            raise ValueError(f"Invalid {phase} handoff field: {name}")
+            expected = ("a JSON array of at most 20 nonblank strings, each up to 300 characters"
+                        if isinstance(example, list) else "nonblank text within the schema limit")
+            received = "missing" if name not in result else type(value).__name__
+            raise ValueError(f"Invalid {phase} handoff field: {name} (expected {expected}; received {received})")
         details[name] = value
     if phase == "document":
         pr = result.get("pr")
@@ -963,7 +966,9 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
             print('Optionally add "applied_skills" mapping each selected skill used to its contribution. '
                   'Use {} when none contributed.')
         print("Return one JSON object without Markdown. Replace examples with evidence. "
-              "Use empty arrays where there are no entries.")
+              "Use empty arrays where there are no entries. Array fields must contain at most 20 plain JSON strings "
+              "of at most 300 characters each, never objects or nested arrays. "
+              "This response format takes precedence over formatting suggested by skills.")
         example = dict(schema_version=1, attempt=token, summary="concise findings", **HANDOFF_FIELDS[phase])
         if phase in ("plan", "implement"):
             print("In the summary, capture relevant evidence about the starting behavior, "
