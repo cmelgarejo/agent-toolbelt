@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 
-from terminal_ui import terminal_text, wrap_terminal
+from terminal_ui import browse, terminal_text, wrap_terminal
 
 
 CLI = Path(__file__).with_name("toolbelt.py").resolve()
@@ -16,6 +16,219 @@ class TerminalUITest(unittest.TestCase):
         self.assertEqual(terminal_text("foo\x1b[2J\tbar"), "foo [2J bar")
         self.assertEqual(wrap_terminal("ready 漢字", 8), ["ready 漢", "字"])
         self.assertEqual(wrap_terminal("a\u0301b", 2), ["a\u0301b"])
+
+    def test_detail_uses_incremental_activity_and_report_navigation(self):
+        class Curses:
+            error = RuntimeError
+            A_BOLD, A_DIM, A_REVERSE = 1, 2, 4
+            KEY_UP, KEY_DOWN, KEY_PPAGE, KEY_NPAGE, KEY_ENTER, KEY_LEFT, KEY_RIGHT = 259, 258, 339, 338, 343, 260, 261
+
+            @staticmethod
+            def curs_set(_):
+                pass
+
+        class Screen:
+            keys = [10, ord("r"), 10, 338, 339, 261, 260, 27, 338, 27, 27, 10,
+                    ord("p"), 338, 339, 27, ord("q")]
+
+            def __init__(self):
+                self.lines = []
+
+            def keypad(self, _):
+                pass
+
+            def getmaxyx(self):
+                return (9, 100)
+
+            def erase(self):
+                pass
+
+            def addstr(self, y, x, line, style=0):
+                self.lines.append(line)
+
+            def refresh(self):
+                pass
+
+            def getch(self):
+                return self.keys.pop(0)
+
+        screen = Screen()
+        run = {"id": "run-a", "phase": "implement", "workflow": "sdlc", "request": "Fix it"}
+        seen_cursors = []
+        all_events = [
+            {"id": 1, "type": "attempt_started", "timestamp": "t1", "invocation": "exec-a",
+             "attempt": "run-a/1/implement", "phase": "implement", "role": "Developer", "harness": "pi",
+             "work_id": "run-a/implement", "parent_id": None},
+            {"id": 2, "type": "attempt_finished", "timestamp": "t2", "invocation": "exec-a",
+             "attempt": "run-a/1/implement", "phase": "implement", "role": "Developer", "harness": "pi",
+             "work_id": "run-a/implement", "parent_id": None, "outcome": "accepted",
+             "duration_ms": 42, "tokens": 99, "turns": 1},
+            {"id": 3, "type": "attempt_started", "timestamp": "t3", "invocation": "exec-b",
+             "attempt": "run-a/1/implement", "phase": "implement", "role": "Developer", "harness": "codex",
+             "work_id": "run-a/implement", "parent_id": None},
+        ]
+        events = all_events[:1]
+
+        def load_events(task, cursor):
+            self.assertEqual(task, "run-a")
+            seen_cursors.append(cursor)
+            if cursor:
+                events.extend(event for event in all_events if event["id"] > cursor)
+            return [item for item in events if item["id"] > cursor]
+
+        reports = []
+        report_body = "# Report\n" + "\n".join(f"report line {i}" for i in range(1, 13))
+        browse(Curses, screen, lambda: [run], lambda task: reports.append(task) or report_body, "repo", load_events)
+        self.assertEqual(seen_cursors, [0, 1, 3])
+        self.assertEqual(reports, ["run-a"])
+        output = "\n".join(screen.lines)
+        self.assertIn("Developer", output)
+        self.assertIn("liveness unknown", output)
+        self.assertIn("Recent activity", output)
+        self.assertIn("execution_id: exec-a", output)
+        self.assertIn("execution_id: exec-b", output)
+        self.assertIn("attempt_id: run-a/1/implement", output)
+        self.assertIn("started event: 1 · t1", output)
+        self.assertIn("finished event: 2 · t2", output)
+        self.assertIn("reported metrics: {'duration_ms': 42, 'tokens': 99, 'turns': 1}", output)
+        self.assertIn("#3 t3 attempt_started implement", output)
+        self.assertIn("report line 5", output)
+
+    def test_small_terminal_draws_safe_prompt_and_filtered_empty_selection_is_inert(self):
+        class Curses:
+            error = RuntimeError
+            A_BOLD, A_DIM, A_REVERSE = 1, 2, 4
+            KEY_UP, KEY_DOWN, KEY_PPAGE, KEY_NPAGE, KEY_ENTER, KEY_LEFT, KEY_RIGHT = 259, 258, 339, 338, 343, 260, 261
+
+            @staticmethod
+            def curs_set(_):
+                pass
+
+        class Screen:
+            def __init__(self, size, keys):
+                self.size, self.keys, self.lines = size, list(keys), []
+
+            def keypad(self, _): pass
+            def getmaxyx(self): return self.size
+            def erase(self): pass
+            def addstr(self, y, x, line, style=0): self.lines.append(line)
+            def refresh(self): pass
+            def getch(self): return self.keys.pop(0)
+
+        tiny = Screen((3, 12), [10, 261, ord("q")])
+        browse(Curses, tiny, lambda: [], lambda _: "", "repo")
+        self.assertTrue(tiny.lines)
+
+        first = {"id": "run-a", "phase": "implement", "workflow": "sdlc", "request": "one"}
+        second = {"id": "run-b", "phase": "implement", "workflow": "sdlc", "request": "two"}
+        rows = [first]
+        load_count = 0
+
+        def load_runs():
+            nonlocal load_count
+            load_count += 1
+            if load_count > 1:
+                rows[:] = [second]
+            return list(rows)
+
+        def load_events(run_id, cursor):
+            if run_id == "run-a":
+                return [{"id": 1, "type": "attempt_started", "timestamp": "t", "phase": "implement",
+                         "invocation": "e", "role": "Developer", "harness": "pi"}]
+            return []
+
+        reports = []
+        screen = Screen((24, 80), [ord("f"), ord("r"), 10, ord("p"), ord("q")])
+
+        browse(Curses, screen, load_runs, lambda task: reports.append(task) or "report", "repo", load_events)
+        self.assertEqual(reports, [])
+
+    def test_refresh_polls_only_selected_run_unless_role_filter_needs_recalculation(self):
+        class Curses:
+            error = RuntimeError
+            A_BOLD, A_DIM, A_REVERSE = 1, 2, 4
+            KEY_UP, KEY_DOWN, KEY_PPAGE, KEY_NPAGE, KEY_ENTER, KEY_LEFT, KEY_RIGHT = 259, 258, 339, 338, 343, 260, 261
+
+            @staticmethod
+            def curs_set(_): pass
+
+        class Screen:
+            def __init__(self, keys): self.keys, self.lines = list(keys), []
+            def keypad(self, _): pass
+            def getmaxyx(self): return (24, 100)
+            def erase(self): pass
+            def addstr(self, y, x, line, style=0): self.lines.append(line)
+            def refresh(self): pass
+            def getch(self): return self.keys.pop(0)
+
+        runs = [{"id": name, "phase": "implement", "workflow": "sdlc", "request": name}
+                for name in ("A", "B")]
+        observed = {
+            "A": [{"id": 10, "type": "attempt_started", "timestamp": "t", "invocation": "a",
+                   "phase": "implement", "role": "Developer", "harness": "pi"}],
+            "B": [{"id": 20, "type": "attempt_started", "timestamp": "t", "invocation": "b",
+                   "phase": "implement", "role": "Developer", "harness": "codex"}],
+        }
+        calls = []
+
+        def load_events(run_id, cursor):
+            calls.append((run_id, cursor))
+            return [event for event in observed[run_id] if event["id"] > cursor]
+
+        # Opening and refreshing A must not load B when the role filter is off.
+        browse(Curses, Screen([10, ord("r"), ord("q")]), lambda: runs,
+               lambda _: "", "all", load_events)
+        self.assertEqual(calls, [("A", 0), ("A", 10)])
+
+        calls.clear()
+        # Filtering forces initial discovery, then refresh polls both cached cursors.
+        browse(Curses, Screen([ord("f"), ord("r"), ord("q")]), lambda: runs,
+               lambda _: "", "all", load_events)
+        self.assertEqual(calls, [("A", 0), ("B", 0), ("A", 10), ("B", 20)])
+
+    def test_enter_is_ignored_in_report_and_disappearing_run_clears_execution_mode(self):
+        class Curses:
+            error = RuntimeError
+            A_BOLD, A_DIM, A_REVERSE = 1, 2, 4
+            KEY_UP, KEY_DOWN, KEY_PPAGE, KEY_NPAGE, KEY_ENTER, KEY_LEFT, KEY_RIGHT = 259, 258, 339, 338, 343, 260, 261
+
+            @staticmethod
+            def curs_set(_): pass
+
+        class Screen:
+            def __init__(self, keys): self.keys, self.frame, self.frames = list(keys), [], []
+            def keypad(self, _): pass
+            def getmaxyx(self): return (24, 100)
+            def erase(self): self.frame = []
+            def addstr(self, y, x, line, style=0): self.frame.append(line)
+            def refresh(self): self.frames.append(list(self.frame))
+            def getch(self): return self.keys.pop(0)
+
+        run = {"id": "A", "phase": "implement", "workflow": "sdlc", "request": "A"}
+        event = {"id": 10, "type": "attempt_started", "timestamp": "t", "invocation": "exec",
+                 "phase": "implement", "role": "Developer", "harness": "pi"}
+        reports = []
+        report_screen = Screen([10, ord("p"), 10, 27, ord("q")])
+        browse(Curses, report_screen, lambda: [run], lambda task: reports.append(task) or "# report", "repo",
+               lambda _run, cursor: [event] if cursor < 10 else [])
+        self.assertEqual(reports, ["A"])
+        self.assertIn("Toolbelt / Run activity", report_screen.frames[-1][0])
+        self.assertNotIn("Toolbelt / Execution", report_screen.frames[-1][0])
+
+        replacement = {"id": "B", "phase": "implement", "workflow": "sdlc", "request": "B"}
+        loads = 0
+
+        def load_runs():
+            nonlocal loads
+            loads += 1
+            return [run] if loads == 1 else [replacement]
+
+        lost_screen = Screen([10, 10, ord("r"), 10, ord("q")])
+        browse(Curses, lost_screen, load_runs, lambda _: "", "repo",
+               lambda run_id, cursor: [dict(event, invocation=run_id)] if cursor < 10 else [])
+        self.assertIn("Toolbelt / Run activity", lost_screen.frames[-1][0])
+        self.assertIn("B", "\n".join(lost_screen.frames[-1]))
+        self.assertNotIn("Toolbelt / Execution", lost_screen.frames[-1][0])
 
     def test_noninteractive_terminal_gets_a_cli_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -83,7 +296,11 @@ class TerminalUITest(unittest.TestCase):
 
                         wait_for(b"Enter Report")
                         master.write(b"j\r")
+                        wait_for(b"Recent activity")
+                        master.write(b"p")
                         self.assertIn(b"Older test request", wait_for(b"## Acceptance criteria"))
+                        master.write(b"\x1b")
+                        wait_for(b"Recent activity")
                         master.write(b"\x1b")
                         wait_for(b"Enter Report")
                         master.write(b"q")
