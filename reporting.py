@@ -20,6 +20,8 @@ def render_report(run, public=False):
             lines.append(f"- Worktree: `{worktree['path']}`")
     if run["stop_reason"]:
         lines.append(f"- Diagnostic: {run['stop_reason']}")
+    elif run["phase"] == "abandoned":
+        lines.append("- Status: **Abandoned**; this run is read-only.")
     elif run["phase"] == "completed":
         last_failure = next((event for event in reversed(run["history"]) if event.get("diagnostic")), None)
         if last_failure:
@@ -29,7 +31,7 @@ def render_report(run, public=False):
         log = approval["log"]
         lines += [f"- Review handoff: `atb status {shlex.quote(run_id)} --log {log}`",
                   f"- Approve: `atb approve {shlex.quote(run_id)} --log {log}`"]
-    elif run["phase"] != "completed":
+    elif run["phase"] not in ("completed", "abandoned"):
         lines.append(f"- Resume: `atb resume {shlex.quote(run_id)}`")
     lines += ["", "## Request", "", run["request"]]
     if run["criteria"]:

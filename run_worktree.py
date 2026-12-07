@@ -2,11 +2,11 @@
 
 from contextlib import contextmanager
 from pathlib import Path
-import subprocess
+from external_process import run_external
 
 
 def git(repo, *args, env=None, raw=False):
-    result = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=not raw, env=env)
+    result = run_external(["git", *args], cwd=repo, capture_output=True, text=not raw, env=env)
     if result.returncode:
         error = result.stderr.decode(errors="replace") if raw else result.stderr
         raise ValueError(error.strip() or f"git {args[0]} exited {result.returncode}")

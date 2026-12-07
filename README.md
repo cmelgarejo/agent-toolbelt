@@ -19,6 +19,18 @@ On Windows, run `pipx ensurepath` if `atb` is not found after installation, then
 
 To update a GitHub install, run `pipx upgrade agent-toolbelt`. To install from a local checkout while developing, run `pipx install --force .` from its root.
 
+### Download a standalone build
+
+Tagged builds of the single-file `atb` command are built for Linux x86_64, macOS arm64 and x86_64, and Windows x86_64. The build includes Python and Toolbelt's bundled prompt, skill, and default configuration files. It does not install Git or coding-agent CLIs; install those separately for the features you use.
+
+Git, coding-agent CLIs, and configured checks are found through the host's `PATH` and use its credentials and environment settings. The standalone command restores the host library lookup settings when it starts those external programs.
+
+Open the tagged run in [Standalone binaries workflow](https://github.com/cmelgarejo/agent-toolbelt/actions/workflows/standalone.yml), then download the artifact for your operating system and architecture. Each artifact contains an archive and a `.sha256` checksum file. These are workflow artifacts, not GitHub Release assets; no release is published automatically.
+
+On Linux and macOS, extract the `.tar.gz` archive and run `./atb`. On Windows, extract the `.zip` archive and run `.\\atb.exe`. The CLI supports the same commands as the Python install. A project-local `atb.toml` still overrides the bundled default.
+
+Verify the archive checksum before extracting. For the Linux archive, run `sha256sum -c agent-toolbelt-linux-x86_64.tar.gz.sha256`; on macOS, run `shasum -a 256 -c agent-toolbelt-macos-arm64.tar.gz.sha256` (or use the x86_64 filename). On Windows, compare the digest in `agent-toolbelt-windows-x86_64.zip.sha256` with `(Get-FileHash agent-toolbelt-windows-x86_64.zip -Algorithm SHA256).Hash` in PowerShell (case-insensitive). macOS builds are unsigned and not notarized, so Gatekeeper may warn when they are first opened. Linux builds target x86_64 systems with glibc 2.35 or newer.
+
 You can also use the existing source launcher by defining `atb() { python3 -B /path/to/agent-toolbelt/toolbelt.py "$@"; }` in a POSIX shell.
 
 ```sh
@@ -246,6 +258,54 @@ Toolbelt measures time spent running each harness or check. Codex, OpenCode, and
 Use `atb status <run-id> --handoff` for a compact JSON snapshot with the current task, phase, attempt, configured human gates, current approval references and check evidence. Resolve a log with `atb status <run-id> --log <id>`, using the source run for an inherited plan. The normal phase prompt includes the current handoff details and failed check diagnostics. Accepting a new implementation retires the previous verification evidence from the snapshot. Use `--events` for the complete ordered JSONL journal.
 
 `turns` counts completed Codex turns and Pi assistant messages under separate keys. `turn_reports` counts contributing executions. Partial provider streams can supply partial counts. Unsupported or unavailable counts are null. The report lists skills included in the phase prompt and the skills the agent said it applied. The optional version 1 field `"applied_skills":{"caveman":"Condensed the repair handoff"}` records that contribution; an empty object records an explicit report of none. See `attempt_started` for exact skill fingerprints. Compare like-for-like verified outcomes before attributing any savings.
+
+## Run a first software factory sprint
+
+`atb factory` records a durable product brief, roadmap, sprint, story IDs, and
+acceptance criterion IDs in the shared `TOOLBELT_HOME` database. Brief,
+roadmap, and sprint proposals are append-only versions. A changed brief makes
+the prior roadmap and sprint stale. Roadmap approval is optional and off by
+default; request the gate when recording a roadmap, then approve that exact
+version before planning a sprint:
+
+```sh
+atb factory create brief.json --repo .
+atb factory roadmap PROJECT_ID roadmap.json --require-approval
+atb factory approve PROJECT_ID --version 1
+atb factory sprint PROJECT_ID sprint.json
+atb factory start-sprint PROJECT_ID --worktree --human-review
+atb factory status PROJECT_ID
+```
+
+The brief JSON requires `title`, `problem`, and `users`; `constraints` and
+`acceptance` are optional string lists. A roadmap requires `goal` and a
+nonempty `milestones` list. Each sprint story requires a stable `id`, `title`,
+and one or more criteria with globally unique `id`, `given`, `when`, `then`,
+and a trusted shell `check` command. `atb factory revise-brief PROJECT_ID
+FILE.json` records a new brief version.
+
+`start-sprint` links the proposal to ATB's regular `sdlc-design` run. Use its
+run ID with `atb status`, `atb resume`, and `atb report` as usual. `--human-review`
+opts into ATB's existing plan and design approval pauses; it is off by
+default. ATB rejects a second run for the same sprint version and blocks brief,
+roadmap, or sprint edits while a linked run is active; resume that run before
+changing the project. To retire a paused run whose criteria need correction,
+use `atb factory abandon-run PROJECT_ID RUN_ID --note "why"`; active harness
+invocations cannot be abandoned, and abandoned runs cannot be resumed. Record a
+new sprint version to replace one. A project `sdlc-design` override must use
+exactly plan, design, implement, test, review, and document in that order. The test
+phase runs one command for each criterion. A criterion only
+passes when its command exits zero, leaves the checkout unchanged, and the
+current checkout still matches the recorded verification snapshot. Failures
+return to implementation. Missing or stale evidence stays pending/stale in
+`atb factory status`.
+
+This first slice does not provide an independent specification reviewer,
+delegate identity/roles, or a permission boundary that protects specifications
+and QA artifacts from the implementer. It records those gates as unavailable
+and keeps the overall sprint result incomplete even after criterion checks
+pass. The next increments need to add specification review before design,
+separate QA suite ownership and protected writes, and release approval/evidence.
 
 `atb status <run-id> --agents` projects the event journal into observed executions. Each execution exposes a stable `work_id` (`run-id/phase`), `attempt_id` (the phase attempt slot/turn), and `execution_id` (one harness launch), along with run, phase, functional role, selected harness, optional parent ID, state, reported duration/token/turn metrics, and start/finish event IDs and timestamps. The observed subject for a Toolbelt launch is its invocation. Legacy records without a reported subject ID expose null.
 

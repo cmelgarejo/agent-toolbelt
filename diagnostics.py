@@ -4,6 +4,8 @@ import shlex
 import subprocess
 import sys
 
+from external_process import run_external
+
 
 def compact_diagnostic(output):
     # JavaScript exceptions can include the entire minified source line.
@@ -15,8 +17,8 @@ def compact_diagnostic(output):
 
 def probe(command, repo):
     try:
-        process = subprocess.run(command, cwd=repo, stdin=subprocess.DEVNULL,
-                                 capture_output=True, text=True, errors="replace", timeout=10)
+        process = run_external(command, cwd=repo, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, errors="replace", timeout=10)
     except FileNotFoundError:
         return False, f"{command[0]} was not found on PATH"
     except subprocess.TimeoutExpired:
