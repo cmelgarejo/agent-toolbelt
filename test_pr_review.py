@@ -207,7 +207,7 @@ output.write_text(json.dumps({
 
         response = {"type": "message_end", "message": {"role": "assistant",
                     "content": [{"type": "text", "text": "{}"}]}}
-        with patch("workflow.subprocess.run", return_value=subprocess.CompletedProcess(
+        with patch("workflow.run_external", return_value=subprocess.CompletedProcess(
                 [], 0, json.dumps(response), "")) as run:
             self.assertEqual(launch_harness("pi", "review", ".", "review", diff_only=True), "{}")
         self.assertEqual(run.call_args.args[0], ["pi", "--mode", "json", "--print", "--no-tools",

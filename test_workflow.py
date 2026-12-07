@@ -942,7 +942,7 @@ class OpenCodeOutputTest(unittest.TestCase):
         ]
         stdout = "\n".join(map(json.dumps, events))
         completed = subprocess.CompletedProcess([], 0, stdout)
-        with patch("workflow.subprocess.run", return_value=completed) as run:
+        with patch("workflow.run_external", return_value=completed) as run:
             self.assertEqual(json.loads(launch_harness("opencode", "prompt", ".", "implement")),
                              {"schema_version": 1})
         self.assertEqual(run.call_args.args[0], ["opencode", "run", "--format", "json", "prompt"])
@@ -969,7 +969,7 @@ class HarnessUsageTest(unittest.TestCase):
             "Node.js v20.20.2\n"
         )
         result = subprocess.CompletedProcess([], 1, "", stderr)
-        with patch("workflow.subprocess.run", return_value=result) as run:
+        with patch("workflow.run_external", return_value=result) as run:
             with self.assertRaises(ValueError) as raised:
                 launch_harness("pi", "prompt", ".", "review")
         diagnostic = str(raised.exception)

@@ -14,6 +14,7 @@ import time
 import uuid
 from pathlib import Path
 
+from external_process import run_external
 from diagnostics import compact_diagnostic, run_doctor
 from reporting import PR_FIELDS, render_report
 from terminal_ui import run_tui
@@ -36,7 +37,7 @@ HARNESSES = ("codex", "pi", "claude", "opencode", "gemini", "agy", "grok")
 
 def snapshot(repo):
     def git(*args, check=True):
-        return subprocess.run(["git", *args], cwd=repo, capture_output=True, check=check)
+        return run_external(["git", *args], cwd=repo, capture_output=True, check=check)
     head = git("rev-parse", "--verify", "HEAD", check=False).stdout.decode().strip()
     if git("rev-parse", "--show-toplevel", check=False).returncode == 0:
         paths = git("ls-files", "--cached", "--others", "--exclude-standard", "-z").stdout
@@ -440,9 +441,9 @@ def launch_harness(name, prompt, repo, phase, metrics=None, diff_only=False):
                 "grok": ["grok", "-p", prompt],
             }[name]
             prompt = ""
-        process = subprocess.run(command, cwd=repo, input=prompt, text=True,
-                                 stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE if name == "pi" else None, check=False)
+        process = run_external(command, cwd=repo, input=prompt, text=True,
+                               stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE if name == "pi" else None, check=False)
         if metrics is not None:
             metrics["tokens"] = token_counts(name, process.stdout)
             metrics["turns"] = reported_turns(name, process.stdout)
@@ -606,8 +607,8 @@ def recipe_checks(db, row, recipe, token):
             continue
         before = snapshot(repo)
         started = time.monotonic_ns()
-        result = subprocess.run(command, shell=True, cwd=repo, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT)
+        result = run_external(command, shell=True, cwd=repo, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT)
         duration = elapsed_ms(started)
         output = result.stdout.decode(errors="replace")
         after = snapshot(repo)
@@ -940,8 +941,8 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
         repo = Path(row["repo"])
         before = snapshot(repo)
         started = time.monotonic_ns()
-        check = subprocess.run(row["command"], shell=True, cwd=repo, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT)
+        check = run_external(row["command"], shell=True, cwd=repo, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT)
         duration = elapsed_ms(started)
         output = check.stdout.decode(errors="replace")
         after = snapshot(repo)
