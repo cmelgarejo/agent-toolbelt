@@ -261,7 +261,14 @@ FILE.json` records a new brief version.
 `start-sprint` links the proposal to ATB's regular `sdlc-design` run. Use its
 run ID with `atb status`, `atb resume`, and `atb report` as usual. `--human-review`
 opts into ATB's existing plan and design approval pauses; it is off by
-default. The test phase runs one command for each criterion. A criterion only
+default. ATB rejects a second run for the same sprint version and blocks brief,
+roadmap, or sprint edits while a linked run is active; resume that run before
+changing the project. To retire a paused run whose criteria need correction,
+use `atb factory abandon-run PROJECT_ID RUN_ID --note "why"`; active harness
+invocations cannot be abandoned, and abandoned runs cannot be resumed. Record a
+new sprint version to replace one. A project `sdlc-design` override must use
+exactly plan, design, implement, test, review, and document in that order. The test
+phase runs one command for each criterion. A criterion only
 passes when its command exits zero, leaves the checkout unchanged, and the
 current checkout still matches the recorded verification snapshot. Failures
 return to implementation. Missing or stale evidence stays pending/stale in

@@ -118,6 +118,37 @@ def _latest_version(history_rows, kind):
     return current["version"] if current else None
 
 
+def _active_runs(db, history_rows):
+    active = []
+    for link in (entry for entry in history_rows if entry["type"] == "sprint_run"):
+        run = db.execute("SELECT id,phase FROM runs WHERE id=?", (link["run_id"],)).fetchone()
+        if run and run["phase"] not in ("completed", "abandoned"):
+            active.append(dict(id=run["id"], phase=run["phase"],
+                               sprint_version=link["sprint_version"]))
+    return active
+
+
+def _require_no_active_run(db, project, rows):
+    active = _active_runs(db, rows)
+    if active:
+        run = active[0]
+        raise ValueError(f"Factory project has active sprint run {run['id']} ({run['phase']}); "
+                         f"resume it before changing project versions")
+
+
+def _unfinished_invocations(run_history):
+    active = {}
+    for entry in run_history:
+        invocation = entry.get("invocation", entry.get("attempt"))
+        if not invocation:
+            continue
+        if entry["type"] == "attempt_started":
+            active[invocation] = entry
+        elif entry["type"] == "attempt_finished":
+            active.pop(invocation, None)
+    return active
+
+
 def add_cli(commands):
     parser = commands.add_parser("factory", help="Run the first software-factory workflow slice")
     sub = parser.add_subparsers(dest="factory_action", required=True)
@@ -154,6 +185,10 @@ def add_cli(commands):
         run.add_argument(f"--{phase}", choices=("codex", "pi", "claude", "opencode", "gemini", "agy", "grok"))
     status = sub.add_parser("status", help="Show versions, approvals, linked run, and criterion evidence")
     status.add_argument("project")
+    abandon = sub.add_parser("abandon-run", help="Abandon a paused factory sprint run")
+    abandon.add_argument("project")
+    abandon.add_argument("run_id")
+    abandon.add_argument("--note", default="")
 
 
 def _project(db, project):
@@ -180,10 +215,16 @@ def dispatch_factory(db, args, home, create_recipe_run, run_history, snapshot, d
         print(project)
         return 0
 
+    if action in ("revise-brief", "roadmap", "approve", "sprint", "start-sprint", "abandon-run"):
+        # Serialize reads of current versions and approvals with their writes.
+        db.execute("BEGIN IMMEDIATE")
+    elif action == "status":
+        db.execute("BEGIN")
     project_row = _project(db, args.project)
     project = args.project
     rows = history(db, project)
     if action == "revise-brief":
+        _require_no_active_run(db, project, rows)
         brief = load_json(args.file)
         validate_brief(brief)
         version = (_latest_version(rows, "brief") or 0) + 1
@@ -192,6 +233,7 @@ def dispatch_factory(db, args, home, create_recipe_run, run_history, snapshot, d
         print(f"brief v{version} recorded")
         return 0
     if action == "roadmap":
+        _require_no_active_run(db, project, rows)
         brief_event = _latest(rows, "brief")
         if not brief_event:
             raise ValueError("Factory project has no brief")
@@ -205,8 +247,11 @@ def dispatch_factory(db, args, home, create_recipe_run, run_history, snapshot, d
         return 0
     if action == "approve":
         roadmap = _latest(rows, "roadmap")
+        brief = _latest(rows, "brief")
         if not roadmap or roadmap["version"] != args.version:
             raise ValueError("The requested roadmap version is not current")
+        if not brief or roadmap["brief_version"] != brief["version"]:
+            raise ValueError("The roadmap belongs to an older brief and cannot be approved")
         if not roadmap["approval_required"]:
             raise ValueError("Roadmap approval was not requested for this version")
         previous = next((entry for entry in reversed(rows)
@@ -219,6 +264,7 @@ def dispatch_factory(db, args, home, create_recipe_run, run_history, snapshot, d
         print(f"roadmap v{args.version} approved")
         return 0
     if action == "sprint":
+        _require_no_active_run(db, project, rows)
         roadmap = _latest(rows, "roadmap")
         brief = _latest(rows, "brief")
         if not brief or not roadmap:
@@ -253,6 +299,21 @@ def dispatch_factory(db, args, home, create_recipe_run, run_history, snapshot, d
                 entry["type"] == "roadmap_approved" and entry["version"] == roadmap["version"]
                 for entry in rows):
             raise ValueError(f"Roadmap v{roadmap['version']} awaits approval")
+        existing = next((entry for entry in reversed(rows)
+                         if entry["type"] == "sprint_run"
+                         and entry["sprint_version"] == sprint_event["version"]), None)
+        if existing:
+            run_row = db.execute("SELECT phase FROM runs WHERE id=?", (existing["run_id"],)).fetchone()
+            phase = run_row["phase"] if run_row else "unavailable"
+            if phase == "completed":
+                raise ValueError(f"Sprint v{sprint_event['version']} already completed as run "
+                                 f"{existing['run_id']}; record a new sprint version to run it again")
+            if phase == "abandoned":
+                raise ValueError(f"Sprint v{sprint_event['version']} was abandoned as run "
+                                 f"{existing['run_id']}; record a new sprint version to run it again")
+            raise ValueError(f"Sprint v{sprint_event['version']} already has run {existing['run_id']} "
+                             f"({phase}); resume that run")
+        _require_no_active_run(db, project, rows)
         proposal = sprint_event["proposal"]
         criteria = proposal["criteria"]
         checks = [{"id": criterion["id"], "command": criterion["check"]} for criterion in criteria]
@@ -272,7 +333,6 @@ def dispatch_factory(db, args, home, create_recipe_run, run_history, snapshot, d
             repairs=args.repairs, criterion_checks=checks, **{phase: getattr(args, phase) for phase in
                                       ("explore", "plan", "design", "implement", "verify", "review", "document", "prompt")})
         with ExitStack() as resources, db:
-            db.execute("BEGIN IMMEDIATE")
             run_id, worktree = create_recipe_run(db, create_args, home, resources)
             event(db, project, "sprint_run", sprint_version=sprint_event["version"], run_id=run_id)
         print(f"Run {run_id}", file=sys.stderr, flush=True)
@@ -283,6 +343,33 @@ def dispatch_factory(db, args, home, create_recipe_run, run_history, snapshot, d
                                       **{phase: getattr(args, phase) for phase in
                                          ("explore", "plan", "design", "implement", "verify", "review", "document", "prompt")})
         return drive(db, run_args, render, home, args.repairs)
+    if action == "abandon-run":
+        link = next((entry for entry in reversed(rows)
+                     if entry["type"] == "sprint_run" and entry["run_id"] == args.run_id), None)
+        if link is None:
+            raise ValueError(f"Run {args.run_id} is not linked to factory project {project}")
+        run_row = db.execute("SELECT phase FROM runs WHERE id=?", (args.run_id,)).fetchone()
+        if run_row is None:
+            raise ValueError(f"Linked run {args.run_id} is unavailable")
+        phase = run_row["phase"]
+        if phase == "completed":
+            raise ValueError("A completed sprint run cannot be abandoned")
+        if phase == "abandoned":
+            print(f"Run {args.run_id} already abandoned")
+            return 0
+        active = _unfinished_invocations(run_history(db, args.run_id))
+        if active:
+            raise ValueError(f"Run {args.run_id} has an active harness invocation; wait for it to finish")
+        changed = db.execute("UPDATE runs SET phase='abandoned' WHERE id=? AND phase=?",
+                             (args.run_id, phase)).rowcount
+        if not changed:
+            raise ValueError("Run advanced while preparing abandonment; inspect its current status")
+        db.execute("INSERT INTO events(task,kind,data) VALUES(?,?,?)",
+                   (args.run_id, "abandoned", json.dumps({"phase": phase, "note": args.note.strip()})))
+        event(db, project, "sprint_run_abandoned", run_id=args.run_id,
+              sprint_version=link["sprint_version"], previous_phase=phase, note=args.note.strip())
+        print(f"Run {args.run_id} abandoned")
+        return 0
     if action == "status":
         brief = _latest(rows, "brief")
         roadmap = _latest(rows, "roadmap")
@@ -305,18 +392,27 @@ def dispatch_factory(db, args, home, create_recipe_run, run_history, snapshot, d
                                "status": run_row["phase"]}
                 history_entries = run_history(db, run_row["id"])
                 checks_by_id = {}
+                latest_implementation = max((entry["id"] for entry in history_entries
+                                             if entry["type"] == "handoff"
+                                             and entry.get("phase") == "implement"), default=0)
                 for entry in history_entries:
                     if entry["type"] == "checked" and entry.get("criterion_id"):
                         checks_by_id[entry["criterion_id"]] = entry
-                current_tree = snapshot(Path(run_row["repo"]))
+                try:
+                    current_tree = snapshot(Path(run_row["repo"]))
+                except (OSError, ValueError):
+                    current_tree = None
+                current_run["workspace_available"] = current_tree is not None
                 for criterion in sprint_event["proposal"]["criteria"]:
                     evidence = checks_by_id.get(criterion["id"])
                     if not evidence:
                         status = "pending"
+                    elif evidence["id"] < latest_implementation:
+                        status = "stale"
+                    elif current_tree is None or current_tree != evidence["after"]:
+                        status = "stale"
                     elif evidence["before"] != evidence["after"] or not evidence["passed"]:
                         status = "fail"
-                    elif current_tree != evidence["after"]:
-                        status = "stale"
                     else:
                         status = "pass"
                     criterion_status.append(dict(id=criterion["id"], story_id=criterion["story_id"],
@@ -329,7 +425,8 @@ def dispatch_factory(db, args, home, create_recipe_run, run_history, snapshot, d
                 criterion["status"] = "stale"
         complete_evidence = sprint_current and bool(criterion_status) and all(
             criterion["status"] == "pass" for criterion in criterion_status)
-        sprint_result = ("pending" if not sprint_current or not complete_evidence or not current_run
+        sprint_result = ("abandoned" if current_run and current_run["phase"] == "abandoned" else
+                         "pending" if not sprint_current or not complete_evidence or not current_run
                          or current_run["phase"] != "completed" else "incomplete")
         result = dict(schema_version=1, project=project, repo=project_row["repo"],
                       brief_version=brief["version"] if brief else None,

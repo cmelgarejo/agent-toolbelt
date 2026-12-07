@@ -378,6 +378,8 @@ def handoff_snapshot(row, history, *, for_prompt=False):
         passed = (entry["passed"] if entry["type"] == "checked" else
                   entry["exit_code"] == 0 and entry["verdict"] == "pass" and entry["before"] == entry["after"])
         item = {k: entry[k] for k in ("check", "phase", "attempt", "log", "exit_code", "after") if k in entry}
+        if entry.get("criterion_id") is not None:
+            item["criterion_id"] = entry["criterion_id"]
         item["passed"] = passed
         if for_prompt and not passed:
             item.update({k: entry[k] for k in ("command", "output_tail") if k in entry})
@@ -386,8 +388,9 @@ def handoff_snapshot(row, history, *, for_prompt=False):
     recipe = history[0].get("recipe") or {}
     snapshot = dict(
         schema_version=1, task=row["id"], phase=phase,
-        attempt=None if phase == "completed" else f"{row['id']}/{row['turn']}/{phase}",
-        human_review=recipe.get("human_review", []), pending_approval=pending_approval(history),
+        attempt=None if phase in ("completed", "abandoned") else f"{row['id']}/{row['turn']}/{phase}",
+        human_review=recipe.get("human_review", []),
+        pending_approval=None if phase == "abandoned" else pending_approval(history),
         approvals=[grant for phase, grant in approvals.items() if latest.get(phase, {}).get("log") == grant["log"]],
         handoffs=evidence, checks=results,
     )
@@ -519,6 +522,12 @@ def create_recipe_run(db, args, home, resources):
                              (args.source,)).fetchone()
         worktree = json.loads(started[0]).get("worktree") if started else None
     recipe = resolve_recipe(repo, name, args.check, HANDOFF_FIELDS)
+    criterion_checks = getattr(args, "criterion_checks", None)
+    if criterion_checks:
+        factory_phases = ("plan", "design", "implement", "test", "review", "document")
+        if recipe["phases"] != list(factory_phases):
+            raise ValueError("Factory sprint workflow must use exactly plan, design, implement, test, review, "
+                             "and document phases in that order")
     recipe["repairs"] = args.repairs
     if args.human_review:
         recipe["human_review"] = [phase for phase in recipe["phases"] if phase in APPROVABLE_PHASES]
@@ -526,7 +535,6 @@ def create_recipe_run(db, args, home, resources):
             raise ValueError("--human-review requires a plan or design phase")
     recipe["harnesses"] = {phase: getattr(args, phase) for phase in HANDOFF_FIELDS
                            if getattr(args, phase)}
-    criterion_checks = getattr(args, "criterion_checks", None)
     if criterion_checks:
         recipe["criterion_checks"] = criterion_checks
         recipe["commands"]["test"] = None
@@ -552,7 +560,7 @@ def drive(db, args, render, home, repairs):
         if code == 1:
             print(f"atb: verification failed; run stopped at {phase}. "
                   f"See `atb status {args.id} --events`.", file=sys.stderr)
-        if code or phase == "completed":
+        if code or phase in ("completed", "abandoned"):
             return code
 
 
@@ -653,7 +661,7 @@ def pending_approval(history):
 def run_status(row, history):
     last_attempt = next((entry for entry in reversed(history)
                          if entry["type"] in ("attempt_started", "attempt_finished")), None)
-    approval = pending_approval(history)
+    approval = None if row["phase"] == "abandoned" else pending_approval(history)
     latest = history[-1]
     stop_reason = latest.get("diagnostic")
     if latest["type"] == "attempt_started":
@@ -768,6 +776,8 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
     if row is None:
         raise ValueError("Unknown run " + task)
     phase, turn = row["phase"], row["turn"]
+    if phase == "abandoned" and args.action not in ("status", "report"):
+        raise ValueError("This run was abandoned and cannot be resumed")
     if expected_phase is not None and phase != expected_phase:
         raise ValueError(f"Run moved from {expected_phase} to {phase}; retry from its current phase")
     history = run_history(db, task)
@@ -821,8 +831,10 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
         if args.action != "run":
             raise ValueError(f"{phase} runs a project command; use atb resume {task}")
         db.execute("BEGIN IMMEDIATE")
-        current = db.execute("SELECT turn FROM runs WHERE id=?", (task,)).fetchone()[0]
-        if current != turn:
+        current = db.execute("SELECT phase,turn FROM runs WHERE id=?", (task,)).fetchone()
+        if current["phase"] == "abandoned":
+            raise ValueError("This run was abandoned and cannot be resumed")
+        if current["phase"] != phase or current["turn"] != turn:
             raise ValueError("Run advanced while preparing the check; resume from its current phase")
         return recipe_checks(db, row, recipe, token)
     if args.action == "run":
@@ -850,6 +862,12 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
                        subject_id=invocation, parent_id=None,
                        role=ROLE_BY_PHASE.get(phase))
         with db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT phase,turn FROM runs WHERE id=?", (task,)).fetchone()
+            if current is None or current["phase"] == "abandoned":
+                raise ValueError("This run was abandoned and cannot be resumed")
+            if current["phase"] != phase or current["turn"] != turn:
+                raise ValueError("Run advanced while preparing the harness; retry from its current phase")
             event(db, task, "attempt_started", **attempt,
                   skills=[dict(name=skill.name, sha256=skill.sha256,
                                **{"url" if skill.source.startswith("https://") else "path": skill.source})
@@ -951,6 +969,13 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
     verdict = result.get("verdict")
     if phase in ("review", "verify") and verdict not in ("pass", "repair"):
         raise ValueError(f"{phase.capitalize()} requires verdict pass or repair")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    current = db.execute("SELECT phase,turn FROM runs WHERE id=?", (task,)).fetchone()
+    if current is None or current["phase"] == "abandoned":
+        raise ValueError("This run was abandoned and cannot be resumed")
+    if current["phase"] != phase or current["turn"] != turn:
+        raise ValueError("Run advanced while preparing the handoff; retry from its current phase")
     log = db.execute("INSERT INTO logs(task,body) VALUES(?,?)", (task, raw)).lastrowid
     event(db, task, "handoff", attempt=token, phase=phase, summary=summary, log=log,
           **({"details": details} if details else {}))
