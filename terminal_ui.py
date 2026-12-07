@@ -54,11 +54,11 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 curses.use_default_colors()
             except curses.error:
                 pass
-            background = {"midnight": 234, "ember": 235, "light": 255, "terminal": -1}[theme]
+            background = {"midnight": 17, "ember": 52, "light": 255, "terminal": -1}[theme]
             foreground = 235 if theme == "light" else 252
             if curses.COLORS < 256:
                 background, foreground = (-1, 7) if theme != "light" else (7, 0)
-            tones = {"": foreground, "accent": 6 if theme != "ember" else 3, "good": 2, "warn": 3, "bad": 1, "muted": foreground}
+            tones = {"": foreground, "accent": 4 if theme == "light" else 6 if theme != "ember" else 3, "good": 2, "warn": 5 if theme == "light" else 3, "bad": 1, "muted": foreground}
             for index, (name, color) in enumerate(tones.items(), 1):
                 curses.init_pair(index, color, background)
                 palette[name] = curses.color_pair(index)
@@ -95,7 +95,35 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             return sync(run_id)
         return event_cache[run_id]
 
+    def refresh():
+        nonlocal rows, selected, selected_run, detail, execution_detail, events, report, last_poll
+        last_poll = time.monotonic()
+        previous = selected_run
+        rows = load_runs()
+        run_ids = {row["id"] for row in rows}
+        for run_id in set(event_cache) - run_ids:
+            event_cache.pop(run_id, None)
+            event_cursors.pop(run_id, None)
+        if role_filter and not detail:
+            for row in rows:
+                sync(row["id"])
+        elif previous in run_ids:
+            sync(previous)
+        match = next((i for i, row in enumerate(rows) if row["id"] == previous), None)
+        selected = match if match is not None else min(selected, max(0, len(rows) - 1))
+        selected_run = rows[selected]["id"] if rows else None
+        if detail and rows and selected_run == previous:
+            events = event_cache.get(previous, [])
+        elif detail:
+            detail = False
+            execution_detail = False
+            events = []
+        if report is not None:
+            report = load_report(previous) if match is not None else None
+
     while True:
+        if time.monotonic() - last_poll >= refresh_interval:
+            refresh()
         height, width = screen.getmaxyx()
         page = max(1, height - 5)
         visible = []
@@ -118,7 +146,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                     pass
 
         def panel(y, x, h, w, title, content, tone):
-            put(y, x, "┌─ " + title + " " + "─" * w, palette.get(tone, 0), w)
+            put(y, x, "┌─ " + title + " " + "─" * max(0, w - len(title) - 5) + "┐", palette.get(tone, 0), w)
             for offset in range(1, h - 1):
                 put(y + offset, x, "│", palette.get(tone, 0))
                 put(y + offset, x + w - 1, "│", palette.get(tone, 0))
@@ -220,7 +248,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 draw(2, "No runs match. Press f to clear the role filter.")
             draw(height - 1, "↑/↓ Move  ·  Enter Report/Details  ·  p Report  ·  f Role filter  ·  t Theme  ·  r Refresh  ·  q Quit")
 
-        if width >= 110 and height >= 26 and report is None and not execution_detail:
+        if width >= 110 and height >= 26 and report is None and not detail and not execution_detail:
             screen.erase()
             current = next((row for row in rows if row["id"] == selected_run), None)
             if current:
@@ -243,7 +271,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                     content = content[:2] + content[2 + start:]
                 panel(y, x, h, half, title, content, ("accent", "good", "warn", "accent")[index])
             draw(height - 2, f" Auto {refresh_interval:g}s  ·  theme {theme}  ·  role {role_filter or 'all'}", palette.get("muted", 0))
-            draw(height - 1, " ↑/↓ Work  ·  Enter Details  ·  p Report  ·  f Role  ·  t Theme  ·  t Theme  ·  r Refresh  ·  q Quit")
+            draw(height - 1, " ↑/↓ Work  ·  Enter Details  ·  p Report  ·  f Role  ·  t Theme  ·  r Refresh  ·  q Quit")
 
         screen.refresh()
         key = screen.getch()
@@ -252,19 +280,6 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             theme = names[(names.index(theme) + 1) % len(names)]
             set_theme()
             continue
-        if key == ord("r") or time.monotonic() - last_poll >= refresh_interval:
-            last_poll = time.monotonic()
-            key = ord("r") if key == -1 else key
-            if key != ord("r"):
-                rows = load_runs()
-                if selected_run:
-                    sync(selected_run)
-                    events = event_cache.get(selected_run, [])
-                if selected_run and not any(row["id"] == selected_run for row in rows):
-                    selected_run = None
-                    report, detail, execution_detail = None, False, False
-                elif report is not None and selected_run:
-                    report = load_report(selected_run)
         if key == -1:
             continue
         if key in (ord("q"), ord("Q")):
@@ -278,28 +293,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             elif detail:
                 detail = False
         elif key == ord("r"):
-            previous = selected_run
-            rows = load_runs()
-            run_ids = {row["id"] for row in rows}
-            for run_id in set(event_cache) - run_ids:
-                event_cache.pop(run_id, None)
-                event_cursors.pop(run_id, None)
-            if role_filter and not detail:
-                for row in rows:
-                    sync(row["id"])
-            elif previous in run_ids:
-                sync(previous)
-            match = next((i for i, row in enumerate(rows) if row["id"] == previous), None)
-            selected = match if match is not None else min(selected, max(0, len(rows) - 1))
-            selected_run = rows[selected]["id"] if rows else None
-            if detail and rows and selected_run == previous:
-                events = event_cache.get(previous, [])
-            elif detail:
-                detail = False
-                execution_detail = False
-                events = []
-            if report is not None:
-                report = load_report(previous) if match is not None else None
+            refresh()
         elif key == ord("f") and report is None:
             if detail and rows:
                 roles = sorted({item["role"] for item in project_agents(events, selected_run)["executions"]

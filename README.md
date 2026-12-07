@@ -482,3 +482,37 @@ verify = ["team-review"]
 Set a skill to `false` to disable it. To remove a skill, delete its entry and its references in `[phase_skills]`. An empty project `atb.toml` disables all skills. Local paths can be relative to the config file, absolute, or start with `~/`.
 
 Toolbelt includes selected Markdown in prompts from `atb resume`, `atb resume --harness`, and `atb run`. It reads only the selected Markdown file. Skills that depend on scripts or sibling files need those installed separately. A download or file error stops prompt preparation and leaves the phase pending. Automated attempts record the selected names, paths or URLs, and SHA-256 fingerprints in `atb status <run-id> --events`. Retries read the current configuration and skill content. Harness defaults continue to use `.toolbelt-harnesses.json`.
+
+### Live TUI dashboard
+
+`atb tui` polls saved state every second without pressing `r`. At 110 columns
+and 26 rows or larger, the dashboard shows the work queue, selected run's SDLC
+phase, observed roles, duration/token comparisons, and recent activity. Smaller
+terminals use a compact list. Arrow keys select a work item, Enter opens its
+activity/execution details, `p` opens its rendered Markdown report, and Esc
+returns. Reports render headings, tables, emphasis, and code with Rich. Scroll
+with arrows or Page Up/Down. `f` cycles observed role filters, `t` cycles themes
+for the current session, and `q` exits. Manual refresh with `r` remains available.
+
+Configure persistent defaults in the target project's `atb.toml`:
+
+```toml
+[tui]
+refresh_interval = 1.0 # seconds; 0.25 to 60
+theme = "midnight" # midnight, ember, light, terminal
+```
+
+CLI options override project defaults:
+
+```sh
+atb tui --refresh 0.25 --theme ember
+atb tui --repo /path/to/project --theme light
+```
+
+The `terminal` theme uses the terminal's default background. Terminals without
+color support retain a monochrome view. Polling and browsing only read ATB state;
+they do not resume agents or write to the project. Events are fetched incrementally
+for the selected run (or every run while a role filter requires discovery).
+Running means a recorded launch without a finish; it does not prove liveness.
+Duration and tokens are reported measurements; absent counts stay unavailable,
+and partial provider counts are not estimates of total cost.

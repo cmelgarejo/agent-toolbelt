@@ -7,12 +7,7 @@ import tomllib
 from rich.console import Console
 from rich.markdown import Markdown
 
-THEMES = {
-    'midnight': {'accent': 'cyan', 'good': 'green', 'warn': 'yellow', 'bad': 'red', 'muted': 'bright_black', 'background': '#1c2133', 'foreground': '#dce4f4'},
-    'ember': {'accent': 'yellow', 'good': 'green', 'warn': 'magenta', 'bad': 'red', 'muted': 'bright_black', 'background': '#241e1b', 'foreground': '#f5e6d3'},
-    'light': {'accent': 'blue', 'good': 'green', 'warn': 'magenta', 'bad': 'red', 'muted': 'bright_black', 'background': '#fafafa', 'foreground': '#202330'},
-    'terminal': {'accent': 'cyan', 'good': 'green', 'warn': 'yellow', 'bad': 'red', 'muted': 'bright_black', 'background': 'default', 'foreground': 'default'},
-}
+THEMES = ("midnight", "ember", "light", "terminal")
 
 
 def preferences(repo, refresh=None, theme=None):
@@ -72,14 +67,22 @@ def meter(value, maximum, width=16):
 def dashboard_panels(rows, selected, executions, events, role_filter=None):
     """Content for a selected run, with measured evidence only."""
     visible = [e for e in executions if not role_filter or e['role'] == role_filter]
-    phases = ['plan', 'design', 'implement', 'test', 'review', 'document']
+    workflow = selected.get('workflow', '') if selected else ''
+    recipes = {
+        'sdlc': ['plan', 'implement', 'test', 'review', 'document'],
+        'sdlc-design': ['plan', 'design', 'implement', 'test', 'review', 'document'],
+    }
+    phases = recipes.get(workflow, list(dict.fromkeys(e['phase'] for e in executions if e.get('phase'))))
+    if selected and selected.get('phase') not in phases and selected.get('phase') not in ('done', 'abandoned'):
+        phases.append(selected['phase'])
     current = selected.get('phase', '') if selected else ''
-    flow = ' > '.join(('[' + p + ']' if p == current else p) for p in phases)
-    work = [('SDLC  ' + flow, 'accent'), ('', '')]
+    flow = [('[' + p + ']' if p == current else p) for p in phases]
+    work = [('SDLC  ' + ' > '.join(flow[:3]), 'accent'),
+            ('      ' + ' > '.join(flow[3:]), 'accent')]
     for row in rows:
         work.append((f"{'>' if selected and row['id'] == selected['id'] else ' '} {row['phase']:<10} {row['request']}", 'accent' if selected and row['id'] == selected['id'] else ''))
-    actors = [('ROLE / HARNESS         STATE          TIME       TOKENS', 'muted')]
-    for e in visible:
+    actors = [('ROLE / HARNESS              STATE', 'muted')]
+    for e in reversed(visible):
         m = e['metrics']
         duration = f"{m['duration_ms'] / 1000:.1f}s" if m.get('duration_ms') is not None else '—'
         state = e['status']
@@ -100,7 +103,7 @@ def dashboard_panels(rows, selected, executions, events, role_filter=None):
     max_time = max([t or 0 for _, t, _ in totals] or [0])
     max_tokens = max([n or 0 for _, _, n in totals] or [0])
     for phase, duration, tokens in totals:
-        metrics.extend([(f"{phase or '?':<12} {meter(duration, max_time)} {number(duration / 1000 if duration is not None else None)}s", 'accent'),
+        metrics.extend([(f"{phase or '?':<12} {meter(duration, max_time)} {number(duration / 1000) + 's' if duration is not None else 'unavailable'}", 'accent'),
                         (f"{'tokens':<12} {meter(tokens, max_tokens)} {number(tokens)}", 'good')])
     if not totals:
         metrics.append(('Metrics appear after a harness reports them.', 'muted'))
