@@ -1,0 +1,12 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>ATB</title></head><body><main><h1>ATB</h1><p id="status">Exchange the bootstrap code to open the session.</p><form id="auth"><label>Code <input name="code" autocomplete="off"></label><button type="submit">Sign in</button></form></main><script>
+async function exchange(code){
+  const response = await fetch("/api/v1/session",{method:"POST",headers:{"Content-Type":"application/json","X-ATB-Request":"1"},body:JSON.stringify({code})});
+  if(!response.ok){document.getElementById("status").textContent="Session failed";return;}
+  history.replaceState(null,"",location.pathname);
+  document.getElementById("status").textContent="Signed in. Web UI arrives in a follow-up release.";
+  document.getElementById("auth").hidden=true;
+}
+const hash=location.hash.replace(/^#/,"");
+if(hash){exchange(hash);}
+document.getElementById("auth").addEventListener("submit",event=>{event.preventDefault();exchange(new FormData(event.target).get("code"));});
+</script></body></html>

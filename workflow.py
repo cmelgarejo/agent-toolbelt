@@ -146,6 +146,9 @@ def run(render):
         if name == "trash":
             action.add_argument("--yes", action="store_true",
                                 help="Confirm moving the run to trash")
+    server = commands.add_parser("serve", help="Serve a loopback HTTP API and web client")
+    server.add_argument("--repo", type=Path, help="Target checkout (default: current checkout)")
+    server.add_argument("--port", type=int, default=8765, help="Loopback port (default: 8765)")
     doctor = commands.add_parser("doctor", help="Check Python, Git, and harness startup")
     doctor.add_argument("--repo", type=Path, default=Path.cwd(), help="Target checkout")
     doctor.add_argument("--harness", action="append", choices=HARNESSES,
@@ -198,6 +201,9 @@ def run(render):
             return run_pr_review(args, home, launch_harness)
         if args.action == "tui":
             return browse_runs(home, args)
+        if args.action == "serve":
+            from run_server import serve
+            return serve(home, args)
         if args.action == "doctor":
             repo = args.repo.resolve(strict=True)
             if not repo.is_dir():
