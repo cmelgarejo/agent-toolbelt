@@ -4,6 +4,9 @@ import os
 LANGUAGES = ('en', 'es', 'pt-BR')
 # English keys are also the fallback text; keep formatting parameters stable.
 MESSAGES = {
+    "Total time": ("Tiempo total", "Tempo total"),
+    "Launch log": ("Log de lanzamiento", "Log da execução"),
+    "Waiting for an execution result.": ("Esperando el resultado de la ejecución.", "Aguardando o resultado da execução."),
     'Work queue': ('Trabajos', 'Fila de tarefas'),
     'Observed roles': ('Roles observados', 'Papéis observados'),
     'Phase metrics': ('Métricas por fase', 'Métricas por fase'),

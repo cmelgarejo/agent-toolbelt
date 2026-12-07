@@ -52,6 +52,27 @@ def activity_focus(selected, executions, language='en', tick=None):
 
 
 
+def task_status(selected, executions, events, language, tick):
+    if not selected:
+        return None
+    phase = selected['phase']
+    if phase not in ('completed', 'done'):
+        return activity_focus(selected, executions, language, tick) or tr(phase, language)
+    started = next((event for event in events if event['type'] == 'started'), {})
+    finished = next((event for event in reversed(events)
+                     if event['type'] in ('handoff', 'phase_finished', 'attempt_finished')
+                     and event.get('phase')), {})
+    label = tr('completed', language)
+    if finished:
+        label += ' · ' + tr(finished['phase'], language)
+    try:
+        seconds = max(0, int((datetime.fromisoformat(finished['timestamp']) -
+                              datetime.fromisoformat(started['timestamp'])).total_seconds()))
+    except (KeyError, TypeError, ValueError):
+        return label
+    return f"{label} · {tr('Total time', language)} {seconds // 60:02}:{seconds % 60:02}"
+
+
 def preferences(repo, refresh=None, theme=None, language=None):
     config = {}
     for parent in (Path(repo), *Path(repo).parents):
@@ -111,6 +132,9 @@ def dashboard_panels(rows, selected, executions, events, role_filter=None, langu
     """Content for a selected run, with measured evidence only."""
     t = lambda message: tr(message, language)
     n = lambda value: local_number(value, language)
+    if selected and selected['phase'] in ('completed', 'done', 'abandoned'):
+        executions = [dict(e, status='unknown') if e['status'] == 'running' else e
+                      for e in executions]
     visible = [e for e in executions if not role_filter or e['role'] == role_filter]
     workflow = selected.get('workflow', '') if selected else ''
     phases = list(RECIPES.get(workflow, dict.fromkeys(e['phase'] for e in executions if e.get('phase'))))
@@ -123,9 +147,6 @@ def dashboard_panels(rows, selected, executions, events, role_filter=None, langu
     flow = [('[' + t(p) + ']' if p == current else t(p)) for p in phases]
     work = [('SDLC  ' + ' > '.join(flow[:3]), 'accent'),
             ('      ' + ' > '.join(flow[3:]), 'accent')]
-    focus = activity_focus(selected, executions, language, tick)
-    if focus:
-        work.append((focus, 'phase:' + current))
     for row in rows:
         work.append((f"{'>' if selected and row['id'] == selected['id'] else ' '} {t(row['phase']):<14} {row['request']}", 'phase:' + row['phase'] if selected and row['id'] == selected['id'] else ''))
     actors = [(t('ROLE / HARNESS              STATE'), 'muted')]
@@ -140,7 +161,8 @@ def dashboard_panels(rows, selected, executions, events, role_filter=None, langu
         actors.append((f"  {duration} · tokens {spinner(tick) if e['status'] == 'running' and token_total(m.get('tokens')) is None else n(token_total(m.get('tokens')))}", 'muted'))
     if not visible:
         actors.append((t('No observed executions yet.'), 'muted'))
-    actors.append((t('Running = recorded start; liveness unknown.'), 'muted'))
+    if any(e['status'] == 'running' for e in visible):
+        actors.append((t('Waiting for an execution result.'), 'muted'))
     totals = []
     for phase in dict.fromkeys(e['phase'] for e in visible):
         group = [e for e in visible if e['phase'] == phase]

@@ -4,7 +4,7 @@ import sys
 import time
 import re
 
-from tui_presentation import THEMES, THEME_COLORS, PHASE_COLORS, PHASES, activity_focus, dashboard_panels, markdown_lines
+from tui_presentation import THEMES, THEME_COLORS, PHASE_COLORS, PHASES, activity_focus, task_status, dashboard_panels, markdown_lines
 from tui_i18n import LANGUAGES, tr, resolve_language
 import unicodedata
 
@@ -40,6 +40,8 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
         raise ValueError("TUI refresh interval must be between 0.25 and 60 seconds")
     language = resolve_language(language)
     t = lambda message, **values: tr(message, language, **values)
+    if hasattr(curses, "set_escdelay"):
+        curses.set_escdelay(35)
     screen.keypad(True)
     try:
         curses.curs_set(0)
@@ -184,7 +186,9 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 except curses.error:
                     pass
 
-        def panel(y, x, h, w, title, content, tone):
+        def panel(y, x, h, w, title, content, tone, footer=None):
+            if footer:
+                content = content[:h - 3]
             put(y, x, "┌─ " + title + " " + "─" * max(0, w - len(title) - 5) + "┐", palette.get(tone, 0), w)
             for offset in range(1, h - 1):
                 put(y + offset, x, "│", palette.get(tone, 0))
@@ -192,13 +196,16 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 if offset - 1 < len(content):
                     text, color = content[offset - 1]
                     put(y + offset, x + 2, text, palette.get(color, 0), w - 4)
+            if footer:
+                style = palette.get(tone, 0) | curses.A_REVERSE | curses.A_BOLD
+                put(y + h - 2, x + 1, (' ' + footer).ljust(w - 2), style, w - 2)
             put(y + h - 1, x, "└" + "─" * (w - 2) + "┘", palette.get(tone, 0), w)
 
         if height < 5 or width < 24:
             draw(0, t('Resize terminal  ·  q Quit'))
         elif report is not None:
-            draw(0, t('Toolbelt / Report'), curses.A_BOLD)
-            draw(1, selected_run or "", curses.A_DIM)
+            draw(0, t("Launch log") if log_report else t("Toolbelt / Report"), curses.A_BOLD)
+            draw(1, str(last_launch_log) if log_report else selected_run or "", curses.A_DIM)
             if rendered_report[:2] != (report, width):
                 rendered_report = (report, width, markdown_lines(report, width - 2))
             lines = rendered_report[2]
@@ -302,8 +309,8 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 observed_events, observed = [], []
             panels = dashboard_panels(visible if not detail else rows, current, observed, observed_events, role_filter, language, now)
             draw(0, " ATB / " + t("SOFTWARE FACTORY") + "    " + t("Dashboard") + " · " + (current['id'][:12] if current else t("No run selected")), palette.get("accent", 0) | curses.A_BOLD)
-            focus = activity_focus(current, observed, language, now)
-            draw(1, focus if focus else t(scope), palette.get("phase:" + current["phase"] if focus else "muted", 0))
+            status = task_status(current, observed, observed_events, language, now)
+            draw(1, t(scope), palette.get("muted", 0))
             half = (width - 3) // 2
             top_height = (height - 6) // 2
             bottom_height = height - top_height - 6
@@ -311,11 +318,11 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 y = 3 if index < 2 else 3 + top_height
                 x = 0 if index % 2 == 0 else half + 1
                 h = top_height if index < 2 else bottom_height
-                if index == 0 and len(content) > h - 2:
-                    header_count = 3 if activity_focus(current, observed, language, now) else 2
-                    start = max(0, selected - (h - 2 - header_count) + 1)
+                if index == 0 and len(content) > h - 2 - bool(status):
+                    header_count = 2
+                    start = max(0, selected - (h - 2 - bool(status) - header_count) + 1)
                     content = content[:header_count] + content[header_count + start:]
-                panel(y, x, h, half, title, content, ("accent", "good", "warn", "accent")[index])
+                panel(y, x, h, half, title, content, ("accent", "good", "warn", "accent")[index], status if index == 0 else None)
             draw(height - 2, t("Auto {seconds}s · theme {theme} · role {role} · {language}", seconds=f"{refresh_interval:g}", theme=theme, role=t(role_filter or "all"), language=language), palette.get("muted", 0))
             draw(height - 1, t('↑/↓ Work · Enter Details · p Report · f Role · t Theme · l Language · n New · c Config · e Log · q Quit'))
 
