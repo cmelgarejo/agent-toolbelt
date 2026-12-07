@@ -35,8 +35,9 @@ def _external_environment(environment=None):
         else:
             value = None
         if sys.platform == "darwin" and value is not None:
-            value = os.pathsep.join(
-                entry for entry in value.split(os.pathsep)
+            separator = ":"
+            value = separator.join(
+                entry for entry in value.split(separator)
                 if not entry or not _is_bundle_path(entry)
             )
         if value:
