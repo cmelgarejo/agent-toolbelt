@@ -30,6 +30,8 @@ from harness_metrics import pi_answer, reported_turns, token_counts
 from run_worktree import isolated_checkout
 from recipes import AGENT_PHASES, COMMAND_PHASES, QUALITY_CHECKS, RECIPES, resolve_recipe
 from skill_config import load_phase_skills, read_config
+from run_admin import (VIEWS, apply_visibility, ensure_run_admin_schema,
+                       find_runs as admin_find_runs, run_history as admin_run_history)
 
 
 APPROVAL_REQUIRED = 3
@@ -123,6 +125,9 @@ def run(render):
                              help="Write local status snapshots for Pixel Agents")
     watch.add_argument("--once", action="store_true", help="Send the saved status once and exit")
     listing = commands.add_parser("runs", help="List runs for a checkout")
+    listing.add_argument("--view", choices=VIEWS, default="visible",
+                         help="Visibility filter (default: visible)")
+    listing.add_argument("--query", default="", help="Case-insensitive match on run id or request")
     terminal = commands.add_parser("tui", help="Browse saved runs in the terminal")
     terminal.add_argument("--refresh", type=float, metavar="SECONDS", help="Poll interval, 0.25–60 seconds (default: 1)")
     terminal.add_argument("--theme", choices=THEMES, help="Dashboard color theme")
@@ -131,6 +136,16 @@ def run(render):
         scope = command.add_mutually_exclusive_group()
         scope.add_argument("--repo", type=Path, help="Target checkout (default: current checkout)")
         scope.add_argument("--all", action="store_true", help="Show runs across projects")
+    for name, help_text in (
+        ("archive", "Archive a completed or abandoned run"),
+        ("restore", "Restore a run from archived or trash"),
+        ("trash", "Move an archived run to trash"),
+    ):
+        action = commands.add_parser(name, help=help_text)
+        action.add_argument("id")
+        if name == "trash":
+            action.add_argument("--yes", action="store_true",
+                                help="Confirm moving the run to trash")
     doctor = commands.add_parser("doctor", help="Check Python, Git, and harness startup")
     doctor.add_argument("--repo", type=Path, default=Path.cwd(), help="Target checkout")
     doctor.add_argument("--harness", action="append", choices=HARNESSES,
@@ -206,11 +221,14 @@ def run(render):
                 CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, task TEXT, body TEXT);
             """)
             ensure_factory_schema(db)
+            ensure_run_admin_schema(db)
             if args.action == "factory":
                 return dispatch_factory(db, args, home, create_recipe_run, run_history,
                                         snapshot, drive, render)
             if args.action == "runs":
                 return list_runs(db, args)
+            if args.action in ("archive", "restore", "trash"):
+                return mutate_visibility(db, args)
             if args.action == "status":
                 db.execute("BEGIN")
             if args.action in ("start", "approve") or getattr(args, "result", None):
@@ -558,7 +576,9 @@ def create_recipe_run(db, args, home, resources):
         recipe["criterion_checks"] = criterion_checks
         recipe["commands"]["test"] = None
     initial = snapshot(repo)
-    db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,1)",
+    db.execute("""INSERT INTO runs(id, request, criteria, repo, baseline, command,
+                                    new_project, phase, turn)
+                  VALUES(?,?,?,?,?,?,?,?,1)""",
                (task, request, json.dumps(criteria), str(repo), json.dumps(initial),
                 recipe["commands"].get("test", ""), False, recipe["phases"][0]))
     context = {key: plan[key] for key in ("phase", "summary", "details", "log") if key in plan} if plan else None
@@ -695,37 +715,28 @@ def run_status(row, history):
                 phase_metrics=phase_metrics(history), pending_approval=approval)
 
 
-def find_runs(db, repo, include_all):
-    rows = db.execute("""
-        SELECT runs.id, runs.request, runs.repo, runs.phase, events.data, events.timestamp
-        FROM runs JOIN events ON events.task = runs.id AND events.kind = 'started'
-        ORDER BY events.id DESC
-    """)
-    for row in rows:
-        started = json.loads(row["data"])
-        checkout = Path(row["repo"])
-        worktree = started.get("worktree")
-        source = Path(worktree["source"]) if worktree else checkout
-        if not include_all and not (repo.is_relative_to(source) or repo.is_relative_to(checkout)
-                                    or checkout.is_relative_to(repo)):
-            continue
-        name = started.get("recipe", {}).get("name", "legacy")
-        yield dict(id=row["id"], phase=row["phase"], timestamp=row["timestamp"],
-                   workflow=name, request=" ".join(row["request"].split()))
+def find_runs(db, repo, include_all, view="visible", query=""):
+    return admin_find_runs(db, repo, include_all, view=view, query=query)
 
 
 def list_runs(db, args):
     repo = (args.repo or Path.cwd()).resolve()
-    print("RUN ID  WORKFLOW  PHASE  STARTED (UTC)  REQUEST")
-    for row in find_runs(db, repo, args.all):
-        print("{id}  {workflow}  {phase}  {timestamp}  {request}".format(**row))
+    print("RUN ID  WORKFLOW  PHASE  VISIBILITY  STARTED (UTC)  REQUEST")
+    for row in find_runs(db, repo, args.all, view=args.view, query=args.query):
+        print("{id}  {workflow}  {phase}  {visibility}  {timestamp}  {request}".format(**row))
+    return 0
+
+
+def mutate_visibility(db, args):
+    if args.action == "trash" and not args.yes:
+        raise ValueError("Confirm with --yes to move a run to trash")
+    result = apply_visibility(db, args.id, args.action)
+    print("{id}  {visibility}  revision {revision}".format(**result))
     return 0
 
 
 def run_history(db, task):
-    rows = db.execute("SELECT * FROM events WHERE task=? ORDER BY id", (task,))
-    return [dict(id=row["id"], type=row["kind"], timestamp=row["timestamp"], **json.loads(row["data"]))
-            for row in rows]
+    return admin_run_history(db, task)
 
 
 def browse_runs(home, args):
@@ -733,12 +744,12 @@ def browse_runs(home, args):
     uri = path.as_uri() + "?mode=ro"
     repo = (args.repo or Path.cwd()).resolve()
 
-    def load_runs():
+    def load_runs(view="visible", query=""):
         if not path.is_file():
             return []
         with closing(sqlite3.connect(uri, uri=True)) as db:
             db.row_factory = sqlite3.Row
-            return list(find_runs(db, repo, args.all))
+            return list(find_runs(db, repo, args.all, view=view, query=query))
 
     def load_report(task):
         with closing(sqlite3.connect(uri, uri=True)) as db:
@@ -759,13 +770,20 @@ def browse_runs(home, args):
             return [dict(id=row["id"], type=row["kind"], timestamp=row["timestamp"],
                          **json.loads(row["data"])) for row in rows]
 
+    def mutate_run(task, action):
+        with closing(sqlite3.connect(path)) as db:
+            db.row_factory = sqlite3.Row
+            ensure_run_admin_schema(db)
+            return apply_visibility(db, task, action)
+
     from tui_presentation import preferences
     options = preferences(repo, args.refresh, args.theme, args.language)
     from tui_tasks import launch_task, launch_worker
     launcher = lambda repository, request, workflow, check, harness: launch_task(home, repository, request, workflow, check, harness)
     return run_tui(load_runs, load_report, "All projects" if args.all else str(repo), load_events,
                    launch_task=launcher, launch_repo=str(repo),
-                   resume_task=lambda task: launch_worker(home, ["resume", task], repo), **options)
+                   resume_task=lambda task: launch_worker(home, ["resume", task], repo),
+                   mutate_run=mutate_run, **options)
 
 
 def record_publication(db, task, commit, target, branch):
@@ -800,7 +818,9 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
             raise ValueError("Provide a verification command and nonempty criteria")
         task = uuid.uuid4().hex
         initial = snapshot(repo)
-        db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,'explore',1)",
+        db.execute("""INSERT INTO runs(id, request, criteria, repo, baseline, command,
+                                        new_project, phase, turn)
+                      VALUES(?,?,?,?,?,?,?,'explore',1)""",
                    (task, args.request, json.dumps(args.criterion), str(repo),
                     json.dumps(initial), command, args.new))
         event(db, task, "started", baseline=initial)

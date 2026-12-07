@@ -23,11 +23,11 @@ def main():
     if sys.argv[1:2] == ["feature"]:
         from feature import run_feature
         return run_feature(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] in ("start", "status", "resume", "run", "workflow", "sdlc", "report", "doctor", "pr", "runs", "pr-review", "watch", "tui", "approve", "factory"):
+    if len(sys.argv) > 1 and sys.argv[1] in ("start", "status", "resume", "run", "workflow", "sdlc", "report", "doctor", "pr", "runs", "pr-review", "watch", "tui", "approve", "factory", "archive", "restore", "trash"):
         from workflow import run
         return run(render)
     parser = argparse.ArgumentParser(prog="atb", description=__doc__,
-        epilog="Persistent workflows: start, status, resume, run, workflow, sdlc, report, doctor, pr, runs, pr-review, watch, tui, approve, factory, feature. Project setup: init (use COMMAND --help).")
+        epilog="Persistent workflows: start, status, resume, run, workflow, sdlc, report, doctor, pr, runs, pr-review, watch, tui, approve, factory, archive, restore, trash, feature. Project setup: init (use COMMAND --help).")
     parser.add_argument("phase", choices=PHASES)
     parser.add_argument("task")
     parser.add_argument("--handoff", type=Path)

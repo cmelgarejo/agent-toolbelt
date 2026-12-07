@@ -10,6 +10,21 @@ from tui_i18n import LANGUAGES, tr, resolve_language
 import unicodedata
 
 from agent_events import project_agents
+from run_admin import VIEWS, valid_actions
+
+
+VIEW_LABELS = {
+    "visible": "Visible",
+    "active": "In progress",
+    "finished": "Finished",
+    "archived": "Archived",
+    "trashed": "Trash",
+}
+ACTION_LABELS = {
+    "archive": "Archive",
+    "restore": "Restore",
+    "trash": "Move to trash",
+}
 
 
 def terminal_text(text):
@@ -36,7 +51,7 @@ def wrap_terminal(line, width):
     return result
 
 
-def browse(curses, screen, load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo="", resume_task=None):
+def browse(curses, screen, load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo="", resume_task=None, mutate_run=None):
     if not .25 <= refresh_interval <= 60:
         raise ValueError("TUI refresh interval must be between 0.25 and 60 seconds")
     language = resolve_language(language)
@@ -80,7 +95,12 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             screen.bkgd(" ", palette[""])
 
     set_theme()
-    rows = load_runs()
+    list_view = "visible"
+    search_query = ""
+    search_draft = None
+    action_menu = None
+    trash_confirm = False
+    rows = load_runs(list_view, search_query)
     selected, first, scroll = 0, 0, 0
     report = None
     rendered_report = (None, None, [])
@@ -126,7 +146,8 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
         nonlocal rows, selected, selected_run, detail, execution_detail, events, report, last_poll, pending_launch
         last_poll = time.monotonic()
         previous = selected_run
-        rows = load_runs()
+        previous_index = selected
+        rows = load_runs(list_view, search_query)
         run_ids = {row["id"] for row in rows}
         if pending_launch:
             try:
@@ -146,7 +167,10 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
         elif previous in run_ids:
             sync(previous)
         match = next((i for i, row in enumerate(rows) if row["id"] == previous), None)
-        selected = match if match is not None else min(selected, max(0, len(rows) - 1))
+        if match is not None:
+            selected = match
+        else:
+            selected = min(previous_index, max(0, len(rows) - 1))
         selected_run = rows[selected]["id"] if rows else None
         if detail and rows and selected_run == previous:
             events = event_cache.get(previous, [])
@@ -159,6 +183,14 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 report = '```text\n' + log.read(65536) + '\n```'
         elif report is not None:
             report = load_report(previous) if match is not None else None
+
+    def menu_actions_for(run_id):
+        row = next((item for item in rows if item["id"] == run_id), None)
+        if row is None:
+            return []
+        history = all_events(run_id) if load_events else []
+        visibility = row.get("visibility", "visible")
+        return valid_actions(visibility, row["phase"], history)
 
     while True:
         now = time.monotonic()
@@ -279,8 +311,10 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 draw(index, line, curses.A_BOLD if line == t("Recent activity") else 0)
             draw(height - 1, t('↑/↓ Scroll  ·  Enter Execution  ·  p Report  ·  f Role filter  ·  r Refresh  ·  Esc Back  ·  q Quit'))
         else:
-            draw(0, t('Toolbelt / Runs'), curses.A_BOLD)
-            draw(1, f"{refresh_interval:g}s auto · {theme} · " + scope + (f"  ·  {t('role')}: {t(role_filter)}" if role_filter else ""), curses.A_DIM)
+            view_title = t(VIEW_LABELS[list_view])
+            draw(0, t('Toolbelt / Runs') + f" · {view_title}", curses.A_BOLD)
+            query_hint = f"  ·  /{search_query}" if search_query else ""
+            draw(1, f"{refresh_interval:g}s auto · {theme} · " + scope + query_hint + (f"  ·  {t('role')}: {t(role_filter)}" if role_filter else ""), curses.A_DIM)
             visible = []
             for row in rows:
                 if not role_filter or not load_events:
@@ -311,7 +345,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 focus = activity_focus(next((r for r in rows if r['id'] == selected_run), None), compact_executions, language, now)
                 if focus:
                     draw(1, focus, palette.get('accent', 0) | curses.A_BOLD)
-            draw(height - 1, t('↑/↓ Work · Enter Details · p Report · f Role · t Theme · l Language · n New · c Config · e Log · q Quit'))
+            draw(height - 1, t('↑/↓ Work · Enter Details · p Report · v View · / Search · m Menu · f Role · n New · q Quit'))
 
         if width >= 110 and height >= 26 and report is None and not detail and not execution_detail:
             screen.erase()
@@ -337,8 +371,8 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                     start = max(0, selected - (h - 2 - bool(status) - header_count) + 1)
                     content = content[:header_count] + content[header_count + start:]
                 panel(y, x, h, half, title, content, ("accent", "good", "warn", "accent")[index], status if index == 0 else None)
-            draw(height - 2, t("Auto {seconds}s · theme {theme} · role {role} · {language}", seconds=f"{refresh_interval:g}", theme=theme, role=t(role_filter or "all"), language=language), palette.get("muted", 0))
-            draw(height - 1, t('↑/↓ Work · Enter Details · p Report · f Role · t Theme · l Language · n New · c Config · e Log · q Quit'))
+            draw(height - 2, t("Auto {seconds}s · theme {theme} · view {view} · role {role} · {language}", seconds=f"{refresh_interval:g}", theme=theme, view=t(VIEW_LABELS[list_view]), role=t(role_filter or "all"), language=language), palette.get("muted", 0))
+            draw(height - 1, t('↑/↓ Work · Enter Details · p Report · v View · / Search · m Menu · f Role · n New · q Quit'))
 
         worker = managed.get(selected_run) if detail and report is None else None
         lifecycle = None
@@ -394,12 +428,82 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 screen.erase()
                 draw(0, t('Resize terminal · Esc Cancel'))
 
+        if search_draft is not None and settings is None and modal is None:
+            content = [('> ' + search_draft[-max(1, min(width - 12, 80)):], 'accent'),
+                       (t('Enter Apply · Esc Cancel'), 'muted')]
+            w = min(width - 4, 72)
+            h = 6
+            for y in range((height - h) // 2, (height - h) // 2 + h):
+                put(y, (width - w) // 2, ' ' * w, palette.get('', 0), w)
+            panel((height - h) // 2, (width - w) // 2, h, w, t('Search'), content, 'accent')
+
+        if action_menu is not None and settings is None and modal is None and search_draft is None:
+            labels = action_menu["actions"]
+            content = []
+            for index, name in enumerate(labels):
+                mark = '> ' if index == action_menu["selected"] else '  '
+                content.append((mark + t(ACTION_LABELS[name]), 'accent' if index == action_menu["selected"] else ''))
+            if trash_confirm:
+                content.append((t('Move to trash? y confirm · Esc cancel'), 'warn'))
+            else:
+                content.append((t('Enter Run · Esc Cancel'), 'muted'))
+            w = min(width - 4, 48)
+            h = min(height - 2, max(6, len(content) + 3))
+            for y in range((height - h) // 2, (height - h) // 2 + h):
+                put(y, (width - w) // 2, ' ' * w, palette.get('', 0), w)
+            panel((height - h) // 2, (width - w) // 2, h, w, t('Actions'), content, 'accent')
+
         screen.refresh()
         try:
             value = screen.get_wch() if hasattr(screen, 'get_wch') else screen.getch()
             key = ord(value) if isinstance(value, str) else value
         except curses.error:
             key = -1
+        if search_draft is not None:
+            if key == 27:
+                search_draft = None
+            elif key in (10, 13, curses.KEY_ENTER):
+                search_query = search_draft
+                search_draft = None
+                refresh()
+            elif key in (127, 8, getattr(curses, 'KEY_BACKSPACE', 263)):
+                search_draft = search_draft[:-1]
+            elif (isinstance(value, str) if hasattr(screen, 'get_wch') else key < 256) and 0 <= key <= 0x10ffff and chr(key).isprintable() and len(search_draft) < 200:
+                search_draft += chr(key)
+            continue
+        if action_menu is not None:
+            actions = action_menu["actions"]
+            if key == 27:
+                action_menu, trash_confirm, notice = None, False, ''
+            elif trash_confirm:
+                if key in (ord('y'), ord('Y')):
+                    try:
+                        mutate_run(action_menu["run_id"], "trash")
+                        notice = t('Moved to trash')
+                        action_menu, trash_confirm = None, False
+                        refresh()
+                    except (OSError, ValueError) as error:
+                        notice = str(error)
+                        trash_confirm = False
+                else:
+                    trash_confirm = False
+            elif key in (curses.KEY_UP, ord('k')):
+                action_menu["selected"] = (action_menu["selected"] - 1) % len(actions)
+            elif key in (curses.KEY_DOWN, ord('j')):
+                action_menu["selected"] = (action_menu["selected"] + 1) % len(actions)
+            elif key in (10, 13, curses.KEY_ENTER):
+                chosen = actions[action_menu["selected"]]
+                if chosen == "trash":
+                    trash_confirm = True
+                else:
+                    try:
+                        mutate_run(action_menu["run_id"], chosen)
+                        notice = t(ACTION_LABELS[chosen])
+                        action_menu = None
+                        refresh()
+                    except (OSError, ValueError) as error:
+                        notice = str(error)
+            continue
         if settings is not None:
             if key == 27:
                 settings, notice = None, ''
@@ -491,6 +595,23 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 modal, modal_field, notice = [launch_repo, '', 'sdlc', '', ''], 1, ''
             else:
                 notice = t('New task unavailable in this view.')
+            continue
+        if key == ord('v') and report is None and not detail:
+            list_view = VIEWS[(VIEWS.index(list_view) + 1) % len(VIEWS)]
+            refresh()
+            continue
+        if key == ord('/') and report is None and not detail:
+            search_draft = search_query
+            notice = ''
+            continue
+        if key == ord('m') and report is None and not detail and selected_run and mutate_run:
+            actions = menu_actions_for(selected_run)
+            if actions:
+                action_menu = {"run_id": selected_run, "actions": actions, "selected": 0}
+                trash_confirm = False
+                notice = ''
+            else:
+                notice = t('No actions available for this run.')
             continue
         if key == ord('l'):
             language = LANGUAGES[(LANGUAGES.index(language) + 1) % len(LANGUAGES)]
@@ -585,7 +706,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 scroll = max(0, scroll + step)
 
 
-def run_tui(load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo="", resume_task=None):
+def run_tui(load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo="", resume_task=None, mutate_run=None):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError("atb tui requires an interactive terminal. Use atb runs or atb report for text output.")
     try:
@@ -593,6 +714,6 @@ def run_tui(load_runs, load_report, scope, load_events=None, refresh_interval=1.
     except ImportError as error:
         raise ValueError("Python curses support is required for atb tui") from error
     try:
-        return curses.wrapper(lambda screen: browse(curses, screen, load_runs, load_report, scope, load_events, refresh_interval, theme, language, launch_task, launch_repo, resume_task))
+        return curses.wrapper(lambda screen: browse(curses, screen, load_runs, load_report, scope, load_events, refresh_interval, theme, language, launch_task, launch_repo, resume_task, mutate_run))
     except curses.error as error:
         raise ValueError(f"Cannot use this terminal: {error}") from error

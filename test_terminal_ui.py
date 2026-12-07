@@ -78,7 +78,7 @@ class TerminalUITest(unittest.TestCase):
 
         reports = []
         report_body = "# Report\n" + "\n".join(f"report line {i}" for i in range(1, 13))
-        browse(Curses, screen, lambda: [run], lambda task: reports.append(task) or report_body, "repo", load_events)
+        browse(Curses, screen, lambda *a, **k: [run], lambda task: reports.append(task) or report_body, "repo", load_events)
         self.assertEqual(seen_cursors, [0, 1])
         self.assertEqual(reports, ["run-a"])
         output = "\n".join(screen.lines)
@@ -116,7 +116,7 @@ class TerminalUITest(unittest.TestCase):
             def getch(self): return self.keys.pop(0)
 
         tiny = Screen((3, 12), [10, 261, ord("q")])
-        browse(Curses, tiny, lambda: [], lambda _: "", "repo")
+        browse(Curses, tiny, lambda *a, **k: [], lambda _: "", "repo")
         self.assertTrue(tiny.lines)
 
         first = {"id": "run-a", "phase": "implement", "workflow": "sdlc", "request": "one"}
@@ -124,7 +124,7 @@ class TerminalUITest(unittest.TestCase):
         rows = [first]
         load_count = 0
 
-        def load_runs():
+        def load_runs(view="visible", query=""):
             nonlocal load_count
             load_count += 1
             if load_count > 1:
@@ -176,13 +176,13 @@ class TerminalUITest(unittest.TestCase):
             return [event for event in observed[run_id] if event["id"] > cursor]
 
         # Opening and refreshing A must not load B when the role filter is off.
-        browse(Curses, Screen([10, ord("r"), ord("q")]), lambda: runs,
+        browse(Curses, Screen([10, ord("r"), ord("q")]), lambda *a, **k: runs,
                lambda _: "", "all", load_events)
         self.assertEqual(calls, [("A", 0), ("A", 10)])
 
         calls.clear()
         # Filtering forces initial discovery, then refresh polls both cached cursors.
-        browse(Curses, Screen([ord("f"), ord("r"), ord("q")]), lambda: runs,
+        browse(Curses, Screen([ord("f"), ord("r"), ord("q")]), lambda *a, **k: runs,
                lambda _: "", "all", load_events)
         self.assertEqual(calls, [("A", 0), ("B", 0), ("A", 10), ("B", 20)])
 
@@ -209,7 +209,7 @@ class TerminalUITest(unittest.TestCase):
                  "phase": "implement", "role": "Developer", "harness": "pi"}
         reports = []
         report_screen = Screen([10, ord("p"), 10, 27, ord("q")])
-        browse(Curses, report_screen, lambda: [run], lambda task: reports.append(task) or "# report", "repo",
+        browse(Curses, report_screen, lambda *a, **k: [run], lambda task: reports.append(task) or "# report", "repo",
                lambda _run, cursor: [event] if cursor < 10 else [])
         self.assertEqual(reports, ["A"])
         self.assertIn("Toolbelt / Run activity", report_screen.frames[-1][0])
@@ -218,7 +218,7 @@ class TerminalUITest(unittest.TestCase):
         replacement = {"id": "B", "phase": "implement", "workflow": "sdlc", "request": "B"}
         loads = 0
 
-        def load_runs():
+        def load_runs(view="visible", query=""):
             nonlocal loads
             loads += 1
             return [run] if loads == 1 else [replacement]
@@ -374,7 +374,7 @@ class PresentationTest(unittest.TestCase):
             return [event] if cursor < 2 else []
         screen = Screen()
         with patch('terminal_ui.time.monotonic', side_effect=[0, 0, 1, 1, 2, 2]):
-            browse(Curses, screen, lambda: [row], lambda _: '', 'demo', events)
+            browse(Curses, screen, lambda *a, **k: [row], lambda _: '', 'demo', events)
         self.assertIn('Work queue', screen.frames[0])
         self.assertIn('running', screen.frames[0])
         self.assertIn('accepted', screen.frames[1])
