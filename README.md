@@ -392,9 +392,21 @@ Run `./scripts/test-atb-pr-mac.sh` to test run lookup, preview, and rejection of
 
 ## Add skills to workflow phases
 
-Toolbelt ships with an `atb.toml` file in TOML format. It uses Pstack's Poteto Mode in `explore` and `verify`, and Impeccable and Caveman in `implement`. Toolbelt downloads their Markdown from pinned upstream Git revisions when it prepares a phase prompt.
+Initialize project configuration from the repository root or any subdirectory with `atb init`. The interactive setup proposes checks, harnesses, and skill assignments by phase, then shows a diff and asks before writing. `atb init --repo PATH` targets another checkout. In scripts, use `--yes` with repeatable options, for example:
 
-To customize a project, copy the bundled `atb.toml` to the root of the target checkout and edit it. The project file replaces the bundled file. This example mixes an HTTPS URL and a local Markdown file.
+```sh
+atb init --yes \
+  --check 'test=python3 -m unittest' \
+  --harness 'implement=codex' \
+  --skill 'team-review=skills/team-review/SKILL.md' \
+  --phase-skill 'review=team-review'
+```
+
+Checks accept `test`, `lint`, `typecheck`, and `build`. Harnesses and skills can be repeated; skills accept local Markdown paths or HTTPS URLs. Use `--phase-skill PHASE=` to select an empty list, or `--disable-skill PHASE=NAME` to remove one assignment. To disable a skill source, use `--skill NAME=false`. Init discovers the Git root, preserves unrelated TOML settings and comments, validates the proposed file before writing, and refuses invalid TOML. If an edited value spans multiple lines, init declines the edit rather than reformatting it; untouched multiline values remain intact. When a value spans multiple lines, edit that value directly in the TOML file. Human approval remains a per-run choice.
+
+Toolbelt ships with an `atb.toml` catalog. A new project config starts from that catalog: Pstack's Poteto Mode in `explore`, `plan`, `review`, and `verify`, and Caveman in `implement`. For frontend work, select `--phase-skill implement=caveman,impeccable`. Toolbelt downloads their Markdown from pinned upstream Git revisions when it prepares a phase prompt.
+
+This example mixes an HTTPS URL and a local Markdown file.
 
 ```toml
 [skills]
