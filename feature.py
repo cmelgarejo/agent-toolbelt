@@ -8,6 +8,7 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 
+from external_process import run_external
 from publication import GitHubCommandError, gh, github_repo
 from run_worktree import git
 
@@ -161,7 +162,7 @@ def check_integration(repo, base, check, revision):
         git(repo, "worktree", "add", "--detach", str(checkout), revision)
         try:
             print(f"Integration check at {revision}: {check}", flush=True)
-            result = subprocess.run(check, shell=True, cwd=checkout)
+            result = run_external(check, shell=True, cwd=checkout)
             print(f"Integration check exit code: {result.returncode}", flush=True)
         finally:
             git(repo, "worktree", "remove", "--force", str(checkout))

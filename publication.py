@@ -7,9 +7,9 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-import subprocess
 from tempfile import TemporaryDirectory
 
+from external_process import run_external
 from reporting import render_pr_body
 from run_worktree import git
 
@@ -33,7 +33,7 @@ class GitHubCommandError(ValueError):
 
 
 def gh(repo, *args):
-    result = subprocess.run(["gh", *args], cwd=repo, capture_output=True, text=True)
+    result = run_external(["gh", *args], cwd=repo, capture_output=True, text=True)
     if result.returncode:
         message = result.stderr.strip() or f"gh {args[0]} exited with code {result.returncode}"
         raise GitHubCommandError(message, result.stdout)
