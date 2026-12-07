@@ -27,7 +27,7 @@ def actual_target():
     return f"{os_name}-{machine_name()}"
 
 
-def smoke(binary, target, build_python):
+def smoke(binary, target):
     subprocess.run([str(binary), "--help"], check=True, stdout=subprocess.DEVNULL)
     with tempfile.TemporaryDirectory(prefix="atb-smoke-") as directory:
         work = Path(directory)
@@ -42,25 +42,44 @@ def smoke(binary, target, build_python):
             command_dir = _write_windows_process_probe(probe_dir)
         else:
             command_dir = probe_dir
-            probe = probe_dir / "codex"
+            probe = probe_dir / "codex.c"
             probe.write_text(
-                "#!/bin/sh\n"
-                "exec \"$ATB_SMOKE_EXTERNAL_PYTHON\" -c '\n"
-                "import os\n"
-                "names = (\"LD_LIBRARY_PATH\", \"LD_LIBRARY_PATH_ORIG\", \"DYLD_LIBRARY_PATH\", \"DYLD_LIBRARY_PATH_ORIG\", \"DYLD_FRAMEWORK_PATH\", \"DYLD_FRAMEWORK_PATH_ORIG\")\n"
-                "values = [os.environ.get(name, \"\") for name in names]\n"
-                "if os.environ.get(\"ATB_SMOKE_EXTERNAL_SENTINEL\") != \"preserved\" or any(\"_MEI\" in value for value in values):\n"
-                "    raise SystemExit(\"external process inherited frozen library paths or lost its environment\")\n"
-                "print(\"SENTINEL=preserved; loader paths clean\")\n"
-                "'\n",
+                "#include <stdio.h>\n"
+                "#include <stdlib.h>\n"
+                "#include <string.h>\n"
+                "static int check(const char *name, const char *expected) {\n"
+                "  const char *value = getenv(name);\n"
+                "  if (value && strstr(value, \"_MEI\")) return 1;\n"
+                "  if (expected && (!value || strcmp(value, expected))) return 1;\n"
+                "  return 0;\n"
+                "}\n"
+                "int main(void) {\n"
+                "  if (check(\"LD_LIBRARY_PATH\", NULL) || check(\"LD_LIBRARY_PATH_ORIG\", NULL) ||\n"
+                "      check(\"DYLD_LIBRARY_PATH\", getenv(\"ATB_SMOKE_EXPECT_DYLD_LIBRARY_PATH\")) ||\n"
+                "      check(\"DYLD_LIBRARY_PATH_ORIG\", NULL) ||\n"
+                "      check(\"DYLD_FRAMEWORK_PATH\", getenv(\"ATB_SMOKE_EXPECT_DYLD_FRAMEWORK_PATH\")) ||\n"
+                "      check(\"DYLD_FRAMEWORK_PATH_ORIG\", NULL)) return 1;\n"
+                "  const char *sentinel = getenv(\"ATB_SMOKE_EXTERNAL_SENTINEL\");\n"
+                "  if (!sentinel || strcmp(sentinel, \"preserved\")) return 1;\n"
+                "  puts(\"SENTINEL=preserved; loader paths clean\");\n"
+                "  return 0;\n"
+                "}\n",
                 encoding="utf-8",
             )
-            probe.chmod(0o755)
+            subprocess.run(["cc", str(probe), "-o", str(probe_dir / "codex")], check=True)
 
         environment = os.environ.copy()
         environment["PATH"] = str(command_dir) + os.pathsep + environment.get("PATH", "")
-        environment["ATB_SMOKE_EXTERNAL_PYTHON"] = build_python
         environment["ATB_SMOKE_EXTERNAL_SENTINEL"] = "preserved"
+        if target.startswith("macos-"):
+            host_lib = work / "host-library-path"
+            host_framework = work / "host-framework-path"
+            host_lib.mkdir()
+            host_framework.mkdir()
+            environment["DYLD_LIBRARY_PATH"] = str(host_lib)
+            environment["DYLD_FRAMEWORK_PATH"] = str(host_framework)
+            environment["ATB_SMOKE_EXPECT_DYLD_LIBRARY_PATH"] = str(host_lib)
+            environment["ATB_SMOKE_EXPECT_DYLD_FRAMEWORK_PATH"] = str(host_framework)
         result = subprocess.run(
             [str(binary), "doctor", "--repo", str(work), "--harness", "codex"],
             cwd=work,
@@ -172,7 +191,7 @@ def main():
             check=True,
         )
         binary = work / "dist" / ("atb.exe" if target_is_windows(args.target) else "atb")
-        smoke(binary, args.target, sys.executable)
+        smoke(binary, args.target)
         result = archive(binary, args.target, args.output_dir.resolve())
     print(result)
 

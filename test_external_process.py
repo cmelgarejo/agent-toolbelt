@@ -47,12 +47,38 @@ class ExternalEnvironmentTest(unittest.TestCase):
         self.assertNotIn("DYLD_FRAMEWORK_PATH_ORIG", clean)
 
     def test_removes_macos_bundle_paths_without_host_values(self):
-        values = {"DYLD_LIBRARY_PATH": "/bundle/dylib", "DYLD_FRAMEWORK_PATH": "/bundle/frameworks"}
+        values = {"DYLD_LIBRARY_PATH": "/tmp/_MEI123/dylib",
+                  "DYLD_FRAMEWORK_PATH": "/tmp/_MEI123/frameworks"}
         with patch.object(external_process.sys, "frozen", True, create=True), \
-                patch.object(external_process.sys, "platform", "darwin"):
+                patch.object(external_process.sys, "platform", "darwin"), \
+                patch.object(external_process.sys, "_MEIPASS", "/tmp/_MEI123", create=True):
             clean = external_process._external_environment(values)
         self.assertNotIn("DYLD_LIBRARY_PATH", clean)
         self.assertNotIn("DYLD_FRAMEWORK_PATH", clean)
+
+    def test_macos_preserves_host_paths_without_original_markers(self):
+        values = {
+            "DYLD_LIBRARY_PATH": "/opt/vendor/lib:/custom/lib",
+            "DYLD_FRAMEWORK_PATH": "/opt/vendor/Frameworks",
+        }
+        with patch.object(external_process.sys, "frozen", True, create=True), \
+                patch.object(external_process.sys, "platform", "darwin"), \
+                patch.object(external_process.sys, "_MEIPASS", "/tmp/_MEI123", create=True):
+            clean = external_process._external_environment(values)
+        self.assertEqual(clean["DYLD_LIBRARY_PATH"], values["DYLD_LIBRARY_PATH"])
+        self.assertEqual(clean["DYLD_FRAMEWORK_PATH"], values["DYLD_FRAMEWORK_PATH"])
+
+    def test_macos_removes_only_bundle_entries_and_keeps_order(self):
+        values = {
+            "DYLD_LIBRARY_PATH": "/host/first:/tmp/_MEI123/lib:/host/second",
+            "DYLD_FRAMEWORK_PATH": "/tmp/_MEI123/Frameworks:/host/Frameworks",
+        }
+        with patch.object(external_process.sys, "frozen", True, create=True), \
+                patch.object(external_process.sys, "platform", "darwin"), \
+                patch.object(external_process.sys, "_MEIPASS", "/tmp/_MEI123", create=True):
+            clean = external_process._external_environment(values)
+        self.assertEqual(clean["DYLD_LIBRARY_PATH"], "/host/first:/host/second")
+        self.assertEqual(clean["DYLD_FRAMEWORK_PATH"], "/host/Frameworks")
 
     def test_unfrozen_environment_is_unchanged(self):
         values = {"LD_LIBRARY_PATH": "/custom/lib"}

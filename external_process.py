@@ -29,11 +29,31 @@ def _external_environment(environment=None):
     for name in loader_variables:
         original_name = name + "_ORIG"
         if original_name in clean:
-            clean[name] = clean.pop(original_name)
+            value = clean.pop(original_name)
+        elif sys.platform == "darwin":
+            value = clean.get(name)
+        else:
+            value = None
+        if sys.platform == "darwin" and value is not None:
+            value = os.pathsep.join(
+                entry for entry in value.split(os.pathsep)
+                if not entry or not _is_bundle_path(entry)
+            )
+        if value:
+            clean[name] = value
         else:
             clean.pop(name, None)
         clean.pop(original_name, None)
     return clean
+
+
+def _is_bundle_path(value):
+    bundle = getattr(sys, "_MEIPASS", None)
+    if not bundle:
+        return False
+    root = os.path.realpath(bundle)
+    candidate = os.path.realpath(value)
+    return candidate == root or candidate.startswith(root + os.sep)
 
 
 def _windows_kernel32():
