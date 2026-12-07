@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import subprocess
+import signal
 import sys
 import uuid
 
@@ -22,15 +23,20 @@ def launch_task(home, repository, request, workflow='sdlc', check='', harness=''
     from workflow import HARNESSES, HANDOFF_FIELDS
     if harness and harness not in HARNESSES:
         raise ValueError('Unknown harness: ' + harness)
-    # Use our own entry point, including pipx and frozen one-file distributions.
-    command = [sys.executable] if getattr(sys, 'frozen', False) else [sys.executable, '-B', str(Path(__file__).with_name('toolbelt.py'))]
-    command += ['workflow', '--repo', str(repo), '--worktree', '--worktree-config']
+    command = ['workflow', '--repo', str(repo), '--worktree', '--worktree-config']
     if check.strip():
         command += ['--check', check.strip()]
     if harness:
         for phase in HANDOFF_FIELDS:
             command += ['--' + phase, harness]
     command += ['--', workflow, request.strip()]
+    return launch_worker(home, command, repo)
+
+
+def launch_worker(home, arguments, repo):
+    # Reuse this installation, including frozen one-file distributions.
+    entry = [sys.executable] if getattr(sys, 'frozen', False) else [
+        sys.executable, '-B', str(Path(__file__).with_name('toolbelt.py').resolve())]
     home = Path(home).resolve()
     logs = home / 'tui-launches'
     logs.mkdir(parents=True, exist_ok=True)
@@ -40,6 +46,14 @@ def launch_task(home, repository, request, workflow='sdlc', check='', harness=''
         environment['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
     options = {'start_new_session': True} if os.name == 'posix' else {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP}
     with path.open('wb') as output:
-        process = subprocess.Popen(command, cwd=repo, env=environment, stdin=subprocess.DEVNULL,
+        process = subprocess.Popen([*entry, *arguments], cwd=repo, env=environment, stdin=subprocess.DEVNULL,
                                    stdout=output, stderr=subprocess.STDOUT, **options)
     return process, path
+
+def signal_worker(process, action):
+    if process.poll() is not None:
+        raise ValueError("Worker has already exited")
+    if os.name != 'posix':
+        raise ValueError("Process controls require macOS or Linux")
+    signals = {'pause': signal.SIGSTOP, 'continue': signal.SIGCONT, 'stop': signal.SIGINT}
+    os.killpg(process.pid, signals[action])

@@ -4,6 +4,12 @@ import os
 LANGUAGES = ('en', 'es', 'pt-BR')
 # English keys are also the fallback text; keep formatting parameters stable.
 MESSAGES = {
+    'Stopping…': ('Deteniendo…', 'Interrompendo…'),
+    's Pause · x Stop': ('s Pausar · x Detener', 's Pausar · x Interromper'),
+    'u Resume · x Stop': ('u Reanudar · x Detener', 'u Retomar · x Interromper'),
+    'u Resume saved run': ('u Reanudar desde el estado guardado', 'u Retomar do estado salvo'),
+    'Resume or stop paused workers before quitting.': ('Reanudá o detené las tareas pausadas antes de salir.', 'Retome ou interrompa as tarefas pausadas antes de sair.'),
+
     "Total time": ("Tiempo total", "Tempo total"),
     "Launch log": ("Log de lanzamiento", "Log da execução"),
     "Waiting for an execution result.": ("Esperando el resultado de la ejecución.", "Aguardando o resultado da execução."),

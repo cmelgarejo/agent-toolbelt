@@ -595,3 +595,10 @@ resolving the workflow and its baseline. Other uncommitted files stay in the
 source checkout. Relative skill files need to exist in committed HEAD (or use
 an absolute path/HTTPS source). Config changes do not update existing TUI
 worktrees.
+
+On macOS and Linux, open a task's Details with Enter to control workers
+launched by the current TUI session. Press `s` to suspend the local worker
+group, `x` to interrupt it, and `u` to continue. After an interrupted
+worker exits, `u` resumes the saved run in its existing worktree. The
+pending phase may start again. Suspension does not suspend an API request
+already sent to a provider. Resume or stop paused workers before quitting.

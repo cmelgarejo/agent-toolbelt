@@ -1,6 +1,7 @@
 """Read-only terminal browser for saved runs and observed executions."""
 
 import sys
+import os
 import time
 import re
 
@@ -35,7 +36,7 @@ def wrap_terminal(line, width):
     return result
 
 
-def browse(curses, screen, load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo=""):
+def browse(curses, screen, load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo="", resume_task=None):
     if not .25 <= refresh_interval <= 60:
         raise ValueError("TUI refresh interval must be between 0.25 and 60 seconds")
     language = resolve_language(language)
@@ -97,6 +98,9 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
     modal_field = 0
     notice = ""
     launches = []
+    managed = {}
+    paused = set()
+    stopping = set()
     last_launch_log = None
     pending_launch = None
     log_report = False
@@ -158,6 +162,16 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
 
     while True:
         now = time.monotonic()
+        for process, path in launches:
+            if process in managed.values():
+                continue
+            try:
+                with path.open(encoding='utf-8', errors='replace') as log:
+                    match = re.search(r'^Run ([a-f0-9]+)$', log.read(4096), re.MULTILINE)
+            except OSError:
+                continue
+            if match:
+                managed[match[1]] = process
         for process, path in list(launches):
             code = process.poll()
             if code is not None:
@@ -326,8 +340,19 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             draw(height - 2, t("Auto {seconds}s · theme {theme} · role {role} · {language}", seconds=f"{refresh_interval:g}", theme=theme, role=t(role_filter or "all"), language=language), palette.get("muted", 0))
             draw(height - 1, t('↑/↓ Work · Enter Details · p Report · f Role · t Theme · l Language · n New · c Config · e Log · q Quit'))
 
+        worker = managed.get(selected_run) if detail and report is None else None
+        lifecycle = None
+        if worker is not None and os.name == 'posix':
+            if worker.poll() is None:
+                lifecycle = ('Stopping…' if worker in stopping else
+                             'u Resume · x Stop' if worker in paused else 's Pause · x Stop')
+            elif resume_task and any(row['id'] == selected_run and row['phase'] not in
+                                     ('completed', 'done', 'abandoned') for row in rows):
+                lifecycle = 'u Resume saved run'
+        if lifecycle:
+            draw(height - 2, t(lifecycle), palette.get('accent', 0) | curses.A_BOLD)
         if notice and modal is None:
-            draw(height - 2, notice, palette.get('warn', 0))
+            draw(height - (3 if lifecycle else 2), notice, palette.get('warn', 0))
         if modal is not None:
             labels = ['Repository (current TUI scope)', 'Request', 'Workflow', 'Test command (blank: project default)', 'Harness (blank: project configuration)']
             content = []
@@ -477,7 +502,34 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             continue
         if key == -1:
             continue
+        if lifecycle and key in (ord('s'), ord('x'), ord('u')):
+            from tui_tasks import signal_worker
+            try:
+                if key == ord('s') and lifecycle == 's Pause · x Stop':
+                    signal_worker(worker, 'pause')
+                    paused.add(worker)
+                elif key == ord('x') and worker.poll() is None and worker not in stopping:
+                    if worker in paused:
+                        signal_worker(worker, 'continue')
+                        paused.discard(worker)
+                    signal_worker(worker, 'stop')
+                    stopping.add(worker)
+                elif key == ord('u') and worker in paused:
+                    signal_worker(worker, 'continue')
+                    paused.discard(worker)
+                elif key == ord('u') and lifecycle == 'u Resume saved run':
+                    process, path = resume_task(selected_run)
+                    managed[selected_run] = process
+                    launches.append((process, path))
+                    last_launch_log = path
+                notice = ''
+            except (OSError, ValueError) as error:
+                notice = str(error)
+            continue
         if key in (ord("q"), ord("Q")):
+            if any(process.poll() is None for process in paused):
+                notice = t('Resume or stop paused workers before quitting.')
+                continue
             return 0
         if key == 27:
             if report is not None:
@@ -533,7 +585,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 scroll = max(0, scroll + step)
 
 
-def run_tui(load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo=""):
+def run_tui(load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo="", resume_task=None):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError("atb tui requires an interactive terminal. Use atb runs or atb report for text output.")
     try:
@@ -541,6 +593,6 @@ def run_tui(load_runs, load_report, scope, load_events=None, refresh_interval=1.
     except ImportError as error:
         raise ValueError("Python curses support is required for atb tui") from error
     try:
-        return curses.wrapper(lambda screen: browse(curses, screen, load_runs, load_report, scope, load_events, refresh_interval, theme, language, launch_task, launch_repo))
+        return curses.wrapper(lambda screen: browse(curses, screen, load_runs, load_report, scope, load_events, refresh_interval, theme, language, launch_task, launch_repo, resume_task))
     except curses.error as error:
         raise ValueError(f"Cannot use this terminal: {error}") from error

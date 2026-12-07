@@ -758,10 +758,11 @@ def browse_runs(home, args):
 
     from tui_presentation import preferences
     options = preferences(repo, args.refresh, args.theme, args.language)
-    from tui_tasks import launch_task
+    from tui_tasks import launch_task, launch_worker
     launcher = lambda repository, request, workflow, check, harness: launch_task(home, repository, request, workflow, check, harness)
     return run_tui(load_runs, load_report, "All projects" if args.all else str(repo), load_events,
-                   launch_task=launcher, launch_repo=str(repo), **options)
+                   launch_task=launcher, launch_repo=str(repo),
+                   resume_task=lambda task: launch_worker(home, ["resume", task], repo), **options)
 
 
 def record_publication(db, task, commit, target, branch):
