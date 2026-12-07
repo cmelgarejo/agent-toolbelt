@@ -89,6 +89,8 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
     selected_run = None
     execution_detail = False
     selected_execution = 0
+    settings = None
+    settings_field = 0
     modal = None
     modal_field = 0
     notice = ""
@@ -288,7 +290,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 focus = activity_focus(next((r for r in rows if r['id'] == selected_run), None), compact_executions, language, now)
                 if focus:
                     draw(1, focus, palette.get('accent', 0) | curses.A_BOLD)
-            draw(height - 1, t('↑/↓ Work · Enter Details · p Report · f Role · t Theme · l Language · n New · e Log · q Quit'))
+            draw(height - 1, t('↑/↓ Work · Enter Details · p Report · f Role · t Theme · l Language · n New · c Config · e Log · q Quit'))
 
         if width >= 110 and height >= 26 and report is None and not detail and not execution_detail:
             screen.erase()
@@ -315,26 +317,50 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                     content = content[:header_count] + content[header_count + start:]
                 panel(y, x, h, half, title, content, ("accent", "good", "warn", "accent")[index])
             draw(height - 2, t("Auto {seconds}s · theme {theme} · role {role} · {language}", seconds=f"{refresh_interval:g}", theme=theme, role=t(role_filter or "all"), language=language), palette.get("muted", 0))
-            draw(height - 1, t('↑/↓ Work · Enter Details · p Report · f Role · t Theme · l Language · n New · e Log · q Quit'))
+            draw(height - 1, t('↑/↓ Work · Enter Details · p Report · f Role · t Theme · l Language · n New · c Config · e Log · q Quit'))
 
         if notice and modal is None:
             draw(height - 2, notice, palette.get('warn', 0))
         if modal is not None:
-            labels = ['Repository (current TUI scope)', 'Request', 'Workflow', 'Test command (blank: project default)']
+            labels = ['Repository (current TUI scope)', 'Request', 'Workflow', 'Test command (blank: project default)', 'Harness (blank: project configuration)']
             content = []
             for index, (label, value) in enumerate(zip(labels, modal)):
                 content.extend([(t(label), 'muted'), (('> ' if modal_field == index else '  ') + value[-max(1, min(width - 10, 90)):], 'accent' if modal_field == index else '')])
-            content.extend([(t('Isolated worktree from committed HEAD; HIL off.'), 'muted'),
-                            (('> ' if modal_field == 4 else '  ') + t('Start task'), 'good'),
-                            (notice, 'warn'), (t('Tab/↑/↓ Field · Enter Next/Start · Esc Cancel'), 'muted')])
-            if width >= 50 and height >= 18:
+            content.extend([(t('Isolated HEAD + current atb.toml; HIL off.'), 'muted'),
+                            (('> ' if modal_field == 5 else '  ') + t('Start task'), 'good'),
+                            (notice, 'warn'), (t('Space: harness · Ctrl+U: clear field'), 'muted'), (t('Tab/↑/↓ Field · Enter Next/Start · Esc Cancel'), 'muted')])
+            if width >= 50 and height >= 20:
                 w = min(width - 4, 98)
-                for y in range((height - 16) // 2, (height - 16) // 2 + 16):
+                for y in range((height - 18) // 2, (height - 18) // 2 + 18):
                     put(y, (width - w) // 2, ' ' * w, palette.get('', 0), w)
-                panel((height - 16) // 2, (width - w) // 2, 16, w, t('New task'), content, 'accent')
+                panel((height - 18) // 2, (width - w) // 2, 18, w, t('New task'), content, 'accent')
             else:
                 screen.erase()
-                draw(0, t('Resize terminal  ·  q Quit'))
+                draw(0, t('Resize terminal · Esc Cancel'))
+
+        if settings is not None:
+            if width >= 50 and height >= 18:
+                h, w = min(height - 2, 26), min(width - 4, 110)
+                capacity = h - 7
+                first_field = max(0, min(settings_field - capacity + 1, len(settings.fields) - capacity))
+                content = [(str(settings.path), 'muted')]
+                for index in range(first_field, min(first_field + capacity, len(settings.fields))):
+                    table, key_name, _ = settings.fields[index]
+                    label = table + '.' + key_name
+                    if key_name == '+':
+                        label = t('New skill: NAME=SOURCE')
+                    prefix = ('> ' if settings_field == index else '  ') + label + ': '
+                    available = max(1, w - 5 - len(prefix))
+                    content.append((prefix + settings.values[index][-available:], 'accent' if settings_field == index else ''))
+                content.extend([(t('Blank keeps checks/harnesses; blank phase skills clears.'), 'muted'),
+                                (('> ' if settings_field == len(settings.fields) else '  ') + t('Save configuration'), 'good'),
+                                (notice, 'warn'), (t('Tab Field · Ctrl+U Clear · Space Options · F2 Save · Esc Cancel'), 'muted')])
+                for y in range((height - h) // 2, (height - h) // 2 + h):
+                    put(y, (width - w) // 2, ' ' * w, palette.get('', 0), w)
+                panel((height - h) // 2, (width - w) // 2, h, w, t('ATB configuration'), content, 'accent')
+            else:
+                screen.erase()
+                draw(0, t('Resize terminal · Esc Cancel'))
 
         screen.refresh()
         try:
@@ -342,15 +368,53 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             key = ord(value) if isinstance(value, str) else value
         except curses.error:
             key = -1
+        if settings is not None:
+            if key == 27:
+                settings, notice = None, ''
+            elif key in (9, curses.KEY_DOWN):
+                settings_field = (settings_field + 1) % (len(settings.fields) + 1)
+            elif key in (curses.KEY_UP, getattr(curses, 'KEY_BTAB', 353)):
+                settings_field = (settings_field - 1) % (len(settings.fields) + 1)
+            elif key == getattr(curses, 'KEY_F2', 266) or (key in (10, 13, curses.KEY_ENTER) and settings_field == len(settings.fields)):
+                try:
+                    path = settings.save()
+                    from tui_presentation import preferences
+                    options = preferences(path.parent)
+                    theme, language, refresh_interval = options['theme'], options['language'], options['refresh_interval']
+                    set_theme()
+                    notice = t('Configuration saved: {path}', path=path)
+                    settings = None
+                except (OSError, ValueError) as error:
+                    notice = str(error)
+            elif settings_field < len(settings.fields):
+                table, name, _ = settings.fields[settings_field]
+                if key == 21:
+                    settings.values[settings_field] = ''
+                elif key in (10, 13, curses.KEY_ENTER):
+                    settings_field += 1
+                elif key == 32 and (table == 'harnesses' or table == 'tui' and name in ('theme', 'language')):
+                    from workflow import HARNESSES
+                    choices = ('', *HARNESSES) if table == 'harnesses' else THEMES if name == 'theme' else ('auto', *LANGUAGES)
+                    current = settings.values[settings_field]
+                    settings.values[settings_field] = choices[(choices.index(current) + 1) % len(choices)] if current in choices else choices[0]
+                elif key in (127, 8, getattr(curses, 'KEY_BACKSPACE', 263)):
+                    settings.values[settings_field] = settings.values[settings_field][:-1]
+                elif (isinstance(value, str) if hasattr(screen, 'get_wch') else key < 256) and 0 <= key <= 0x10ffff and chr(key).isprintable() and len(settings.values[settings_field]) < 10000:
+                    settings.values[settings_field] += chr(key)
+            continue
         if modal is not None:
             if key == 27:
                 modal, notice = None, ''
             elif key in (9, curses.KEY_DOWN):
-                modal_field = (modal_field + 1) % 5
+                modal_field = (modal_field + 1) % 6
             elif key in (curses.KEY_UP, getattr(curses, 'KEY_BTAB', 353)):
-                modal_field = (modal_field - 1) % 5
+                modal_field = (modal_field - 1) % 6
+            elif key == 32 and modal_field == 4:
+                from workflow import HARNESSES
+                options = ('', *HARNESSES)
+                modal[4] = options[(options.index(modal[4]) + 1) % len(options)] if modal[4] in options else ''
             elif key in (10, 13, curses.KEY_ENTER):
-                if modal_field < 4:
+                if modal_field < 5:
                     modal_field += 1
                 else:
                     try:
@@ -366,10 +430,20 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                         refresh()
                     except (OSError, ValueError) as error:
                         notice = t('Cannot launch: {error}', error=error)
-            elif key in (127, 8, getattr(curses, 'KEY_BACKSPACE', 263)) and 0 < modal_field < 4:
+            elif key == 21 and 0 < modal_field < 5:
+                modal[modal_field] = ''
+            elif key in (127, 8, getattr(curses, 'KEY_BACKSPACE', 263)) and 0 < modal_field < 5:
                 modal[modal_field] = modal[modal_field][:-1]
-            elif 0 < modal_field < 4 and (isinstance(value, str) if hasattr(screen, 'get_wch') else key < 256) and 0 <= key <= 0x10ffff and chr(key).isprintable() and len(modal[modal_field]) < 10000:
+            elif 0 < modal_field < 5 and (isinstance(value, str) if hasattr(screen, 'get_wch') else key < 256) and 0 <= key <= 0x10ffff and chr(key).isprintable() and len(modal[modal_field]) < 10000:
                 modal[modal_field] += chr(key)
+            continue
+        if key == ord('c'):
+            try:
+                from tui_settings import ConfigForm
+                settings = ConfigForm(launch_repo or scope)
+                settings_field, notice = 0, ''
+            except (OSError, ValueError) as error:
+                notice = str(error)
             continue
         if key == ord('e') and last_launch_log:
             try:
@@ -382,7 +456,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             continue
         if key == ord('n'):
             if launch_task:
-                modal, modal_field, notice = [launch_repo, '', 'sdlc', ''], 1, ''
+                modal, modal_field, notice = [launch_repo, '', 'sdlc', '', ''], 1, ''
             else:
                 notice = t('New task unavailable in this view.')
             continue

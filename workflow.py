@@ -149,6 +149,7 @@ def run(render):
         recipe.add_argument("--repo", type=Path)
         recipe.add_argument("--criterion", action="append", default=[])
         recipe.add_argument("--worktree", action="store_true", help="Create a branch and an isolated Git worktree")
+        recipe.add_argument("--worktree-config", action="store_true", help="Copy current atb.toml into the isolated worktree")
         recipe.add_argument("--check", help="Trusted test command for this run")
         recipe.add_argument("--human-review", action="store_true",
                             help="Pause for human approval after plan and design phases")
@@ -519,10 +520,19 @@ def create_recipe_run(db, args, home, resources):
     criteria = args.criterion or (json.loads(source["criteria"]) if source else [])
     if not request.strip() or any(not criterion.strip() for criterion in criteria):
         raise ValueError("Provide a request and nonempty criteria")
+    copy_config = getattr(args, 'worktree_config', False)
+    if copy_config and not args.worktree:
+        raise ValueError('--worktree-config requires --worktree')
+    config_content = (repo / 'atb.toml').read_bytes() if copy_config and (repo / 'atb.toml').is_file() else None
     task = uuid.uuid4().hex
     worktree = None
     if args.worktree:
         repo, worktree = resources.enter_context(isolated_checkout(repo, home, task))
+        if config_content is not None:
+            config_path = repo / 'atb.toml'
+            if config_path.is_symlink():
+                config_path.unlink()
+            config_path.write_bytes(config_content)
     elif source:
         started = db.execute("SELECT data FROM events WHERE task=? AND kind='started'",
                              (args.source,)).fetchone()
@@ -749,7 +759,7 @@ def browse_runs(home, args):
     from tui_presentation import preferences
     options = preferences(repo, args.refresh, args.theme, args.language)
     from tui_tasks import launch_task
-    launcher = lambda repository, request, workflow, check: launch_task(home, repository, request, workflow, check)
+    launcher = lambda repository, request, workflow, check, harness: launch_task(home, repository, request, workflow, check, harness)
     return run_tui(load_runs, load_report, "All projects" if args.all else str(repo), load_events,
                    launch_task=launcher, launch_repo=str(repo), **options)
 

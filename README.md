@@ -487,7 +487,7 @@ Toolbelt includes selected Markdown in prompts from `atb resume`, `atb resume --
 
 `atb tui` polls saved state every second without pressing `r`. At 110 columns
 and 26 rows or larger, the dashboard shows the work queue, selected run's SDLC
-phase, observed roles, duration/token comparisons, and recent activity. Smaller
+phase, observed roles, compact time/token totals per phase, and recent activity. Smaller
 terminals use a compact list. Arrow keys select a work item, Enter opens its
 activity/execution details, `p` opens its rendered Markdown report, and Esc
 returns. Reports render headings, tables, emphasis, and code with Rich. Scroll
@@ -547,10 +547,51 @@ field is fixed to the current TUI scope. With `--all`, the launch target remains
 the checkout where you opened the TUI (or use `--repo` explicitly).
 
 The worker runs the installed ATB entry point in a new isolated Git worktree,
-using committed HEAD. Commit required project configuration before launching.
-Harnesses/skills come from project settings; HIL remains off. Logs live under
+using committed HEAD plus a copy of the current `atb.toml`. Config changes saved
+from the TUI apply to the next task without a configuration commit. Commit source
+files and relative skill files that the worktree needs before launching.
+Harnesses/skills come from project settings; a per-task harness selection
+overrides all agent phases for that task. HIL remains off. Logs live under
 `TOOLBELT_HOME/tui-launches`, outside the checkout. `e` opens the latest launch
 log, including startup errors. The new run becomes selected once it is saved;
 launching clears the role filter so it cannot hide the new Planner execution.
 Closing the TUI leaves launched workers running. The form requires at least
-50 columns and 18 rows. The same keyboard controls work in all languages.
+50 columns and 20 rows. The same keyboard controls work in all languages.
+
+
+### Configure and run concurrent work from the TUI
+
+Press `c` to edit `atb.toml` in a scrollable form: test/lint/typecheck/build
+commands, harness assignments per phase, skill sources and phase selections,
+theme, language and refresh interval. Tab/arrows move fields; Ctrl+U clears
+text. Space cycles harness/theme/language options. F2 or the Save button saves;
+Esc cancels. Saving preserves comments and unrelated settings, validates values,
+and refuses to overwrite concurrent edits. Blank check/harness fields keep the
+existing value; blank phase-skill selections clear that phase's skill list.
+Use the last `New skill` field as `NAME=PATH` or `NAME=HTTPS_URL`; `false` disables
+an existing skill source. Saved TUI appearance/language applies immediately.
+
+In `n`, select an optional harness by typing its name or pressing Space in the
+harness field. Blank uses project assignments (Codex for unspecified phases).
+A selected harness overrides every agent phase in this run; it does not change
+project defaults. Open `n` again to launch another independent task, optionally
+with a different harness. Each process has its own run ID, event journal, log and
+isolated worktree. Select runs with arrows to inspect their roles and evidence.
+Harness CLIs must be installed and authenticated on the host. This tracks
+independent jobs; dependent changes still need the feature dependency/merge flow.
+
+Metrics show a single time/token line per phase. Pending measurements display a
+Braille spinner while a harness has an observed start without a finish. Once
+finished, absent provider counts remain unavailable instead of being estimated.
+
+CLI runs can opt into the same configuration snapshot behavior:
+
+```sh
+atb sdlc "Describe the task" --worktree --worktree-config
+```
+
+`--worktree-config` requires `--worktree` and copies only `atb.toml` before
+resolving the workflow and its baseline. Other uncommitted files stay in the
+source checkout. Relative skill files need to exist in committed HEAD (or use
+an absolute path/HTTPS source). Config changes do not update existing TUI
+worktrees.

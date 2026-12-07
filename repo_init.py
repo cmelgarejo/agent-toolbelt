@@ -11,13 +11,14 @@ import tomllib
 from pathlib import Path
 
 from skill_config import DEFAULT_CONFIG, validate_url
+from external_process import run_external
 from workflow import HANDOFF_FIELDS, HARNESSES
 
 PHASES = tuple(HANDOFF_FIELDS)
 
 
 def project_root(path):
-    result = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=path,
+    result = run_external(["git", "rev-parse", "--show-toplevel"], cwd=path,
                            capture_output=True)
     if result.returncode:
         raise ValueError(f"Not inside a Git checkout: {path}")

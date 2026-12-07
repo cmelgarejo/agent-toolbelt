@@ -29,6 +29,11 @@ PHASE_COLORS = {
 PHASES = ('plan', 'design', 'implement', 'test', 'review', 'document')
 
 
+def spinner(tick=None):
+    frames = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+    return frames[int((time.monotonic() if tick is None else tick) * 8) % len(frames)]
+
+
 def activity_focus(selected, executions, language='en', tick=None):
     if not selected or selected.get('phase') in ('completed', 'done', 'abandoned'):
         return None
@@ -42,7 +47,7 @@ def activity_focus(selected, executions, language='en', tick=None):
         elapsed = f' {seconds // 60:02}:{seconds % 60:02}'
     except (ValueError, TypeError, KeyError):
         pass
-    frame = '|/-\\'[int((time.monotonic() if tick is None else tick) * 4) % 4]
+    frame = spinner(tick)
     return f"{frame} {tr('Observed start', language)}: {tr(active['phase'], language)} · {active.get('harness') or '?'}{elapsed}"
 
 
@@ -126,13 +131,13 @@ def dashboard_panels(rows, selected, executions, events, role_filter=None, langu
     actors = [(t('ROLE / HARNESS              STATE'), 'muted')]
     for e in reversed(visible):
         m = e['metrics']
-        duration = f"{m['duration_ms'] / 1000:.1f}s" if m.get('duration_ms') is not None else '—'
+        duration = f"{m['duration_ms'] / 1000:.1f}s" if m.get('duration_ms') is not None else spinner(tick) if e['status'] == 'running' else '—'
         if language != 'en':
             duration = duration.replace('.', ',')
         state = e['status']
         tone = 'good' if state == 'accepted' else 'warn' if state == 'running' else 'bad'
         actors.append((f"{t(e['role'] or 'Unknown'):<16} {e['harness'] or '?':<9} {t(state)}", 'phase:' + (e.get('phase') or '')))
-        actors.append((f"  {duration} · tokens {n(token_total(m.get('tokens')))}", 'muted'))
+        actors.append((f"  {duration} · tokens {spinner(tick) if e['status'] == 'running' and token_total(m.get('tokens')) is None else n(token_total(m.get('tokens')))}", 'muted'))
     if not visible:
         actors.append((t('No observed executions yet.'), 'muted'))
     actors.append((t('Running = recorded start; liveness unknown.'), 'muted'))
@@ -142,13 +147,15 @@ def dashboard_panels(rows, selected, executions, events, role_filter=None, langu
         durations = [e['metrics']['duration_ms'] for e in group if e['metrics'].get('duration_ms') is not None]
         tokens = [token_total(e['metrics'].get('tokens')) for e in group]
         tokens = [n for n in tokens if n is not None]
-        totals.append((phase, sum(durations) if durations else None, sum(tokens) if tokens else None))
-    metrics = [(t('PHASE          DURATION / REPORTED TOKENS'), 'muted')]
-    max_time = max([t or 0 for _, t, _ in totals] or [0])
-    max_tokens = max([n or 0 for _, _, n in totals] or [0])
-    for phase, duration, tokens in totals:
-        metrics.extend([(f"{t(phase or '?'):<14} {meter(duration, max_time)} {n(duration / 1000) + 's' if duration is not None else t('unavailable')}", 'phase:' + (phase or '')),
-                        (f"{'tokens':<12} {meter(tokens, max_tokens)} {n(tokens)}", 'good')])
+        active = any(e['status'] == 'running' for e in group)
+        totals.append((phase, sum(durations) if durations else None, sum(tokens) if tokens else None, active))
+    metrics = [(t('PHASE          TIME / TOKENS'), 'muted')]
+
+    for phase, duration, tokens, active in totals:
+        progress = spinner(tick) if active else ''
+        elapsed = n(duration / 1000) + 's' if duration is not None else progress or t('unavailable')
+        count = n(tokens) if tokens is not None else progress or t('unavailable')
+        metrics.append((f"{t(phase or '?'):<14} {elapsed} · {count} tokens {progress if duration is not None or tokens is not None else ''}", 'phase:' + (phase or '')))
     if not totals:
         metrics.append((t('Metrics appear after a harness reports them.'), 'muted'))
     activity = [(f"#{e['id']} {e.get('timestamp', '')} {t(e['type'])} {t(e.get('phase', ''))}", '') for e in reversed(events[-12:])]

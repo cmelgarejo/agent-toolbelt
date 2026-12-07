@@ -19,7 +19,7 @@ Keyboard navigation retains Enter for details, p for report, Esc for back, f for
 role filter, t for session theme selection, r for explicit refresh and q to exit.
 
 Aurora, Ocean and Neon extend the dark theme family with six stable phase colors.
-The selected row, role identity and phase duration bar share the phase color.
+The selected row, role identity and compact metric line share the phase color.
 A four-frame activity indicator updates independently of database polling and
 shows elapsed time since the selected phase's recorded harness launch. It stops
 when that invocation finishes; it never presents an invented completion percent.
@@ -29,3 +29,11 @@ Catalog messages are presentation only: event IDs, run IDs and stored handoffs
 are never translated. The New task modal clears the underlying rectangle,
 keeps the repository fixed to the TUI scope, and launches a detached worker in a
 worktree. The modal can be cancelled and polling continues while editing.
+
+Metrics now use one line per phase: reported time and tokens, with a Braille
+spinner for pending measurements. An active retry can show previous reported
+totals alongside the spinner; no total is invented. The configuration modal uses
+scrollable named TOML fields, explicit Save/F2 and cancellation, retaining
+comments and unrelated settings. Each new task can override its harness while
+leaving project phase assignments intact. New tasks snapshot current atb.toml
+into separate worktrees; the main checkout's uncommitted source is not copied.

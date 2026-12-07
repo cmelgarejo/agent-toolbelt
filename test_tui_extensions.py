@@ -74,9 +74,9 @@ class ExtensionTest(unittest.TestCase):
         def launch(*args):
             launches.append(args)
             return Process(), Path('/tmp/nonexistent-atb-test.log')
-        screen = Screen([ord('n'), ord('a'), 27, ord('n'), *map(ord, 'Add email tests'), 9, 9, 9, 10, ord('q')])
+        screen = Screen([ord('n'), ord('a'), 27, ord('n'), *map(ord, 'Add email tests'), 9, 9, 9, 9, 10, ord('q')])
         browse(Curses, screen, lambda: [], lambda _: '', 'repo', launch_task=launch, launch_repo='/repo', language='es')
-        self.assertEqual(launches, [('/repo', 'Add email tests', 'sdlc', '')])
+        self.assertEqual(launches, [('/repo', 'Add email tests', 'sdlc', '', '')])
         self.assertIn('Nueva tarea', '\n'.join(screen.lines))
 
     @unittest.skipUnless(os.name == 'posix', 'fixture executable requires POSIX')
