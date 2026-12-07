@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 
 from diagnostics import compact_diagnostic, run_doctor
+from agent_events import ROLE_BY_PHASE, project_agents
 from reporting import PR_FIELDS, render_report
 from terminal_ui import run_tui
 from publication import run_pr
@@ -92,6 +93,7 @@ def run(render):
             view.add_argument("--events", action="store_true")
             view.add_argument("--log", type=int)
             view.add_argument("--handoff", action="store_true", help="Show compact JSON for the current phase")
+            view.add_argument("--agents", action="store_true", help="Show observed work executions and agent metadata")
     approve = commands.add_parser("approve", help="Approve the pending plan or design handoff")
     approve.add_argument("id")
     approve.add_argument("--log", type=int, required=True, help="ID of the handoff you reviewed")
@@ -775,6 +777,8 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
         elif args.events:
             for item in history:
                 print(json.dumps(dict(run=task, **item)))
+        elif args.agents:
+            print(json.dumps(project_agents(history, task), indent=2))
         else:
             print(json.dumps(run_status(row, history), indent=2))
         return 0
@@ -827,7 +831,11 @@ def dispatch(db, args, render, home, raw=None, expected_phase=None, skills=None)
             dispatch(db, manual, render, home, expected_phase=phase, skills=skills)
         action = ("Apply the requested change in the checkout." if phase == "implement" else
                   "Inspect the checkout without editing files.")
-        attempt = dict(invocation=uuid.uuid4().hex, attempt=token, phase=phase, harness=args.harness)
+        invocation = uuid.uuid4().hex
+        attempt = dict(invocation=invocation, attempt=token, phase=phase, harness=args.harness,
+                       run_id=task, work_id=f"{task}/{phase}", attempt_id=token,
+                       subject_id=invocation, parent_id=None,
+                       role=ROLE_BY_PHASE.get(phase))
         with db:
             event(db, task, "attempt_started", **attempt,
                   skills=[dict(name=skill.name, sha256=skill.sha256,
