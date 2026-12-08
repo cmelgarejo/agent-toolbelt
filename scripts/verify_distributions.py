@@ -103,6 +103,10 @@ def assert_wheel(path, version):
         fail(f"{path.name} metadata is missing runtime dependencies")
     if "atb = agent_toolbelt.cli:main" not in entry_points(path):
         fail(f"{path.name} is missing the atb entry point")
+    if "License-Expression: MIT" not in metadata:
+        fail(f"{path.name} metadata is missing the MIT license expression")
+    if not any(name == "LICENSE" or name.endswith("/LICENSE") for name in payload):
+        fail(f"{path.name} is missing the LICENSE file")
     if not any(name.startswith("agent_toolbelt/resources/web/") for name in payload):
         fail(f"{path.name} is missing the web client")
     return payload
@@ -157,7 +161,7 @@ def build_pair():
              f"only in tree={only_direct}, only in sdist={only_published}, changed={changed}")
     names = sdist_names(sdist)
     assert_safe(names)
-    for relative in ("atb.toml", "prompts/phase.md", "skills/explore/SKILL.md",
+    for relative in ("LICENSE", "atb.toml", "prompts/phase.md", "skills/explore/SKILL.md",
                      "agent_toolbelt/resources/web/index.html", "agent_toolbelt/resources/web/app.js",
                      "README.md", "pyproject.toml", "setup.py"):
         if relative not in names:

@@ -1,6 +1,6 @@
 # Agent Toolbelt
 
-Agent Toolbelt (`atb`) runs the software development lifecycle (SDLC) from your checkout. It takes a change from plan through implementation, testing, review, and documentation. You can choose a coding agent for each phase, and Toolbelt saves the handoffs and check results so you can resume an interrupted run.
+Agent Toolbelt (`atb`) is licensed under the MIT License. It runs the software development lifecycle (SDLC) from your checkout. It takes a change from plan through implementation, testing, review, and documentation. You can choose a coding agent for each phase, and Toolbelt saves the handoffs and check results so you can resume an interrupted run.
 
 ## Get started
 

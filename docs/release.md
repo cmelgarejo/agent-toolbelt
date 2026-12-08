@@ -6,13 +6,13 @@ The package workflow builds one sdist and one wheel, checks them with `twine che
 
 ## Operator actions still required
 
-The license and the PyPI publishers need the project owner. The GitHub environment and tag rules below are already configured.
+The GitHub environments, tag rules, pending publishers, and MIT license are in place.
 
-1. **Choose a license.** There is no `LICENSE` file. Public upload is refused until one of `LICENSE`, `LICENSE.txt`, `LICENSE.md`, or `COPYING` is in the repository. Add the matching classifier in the same change. Do not publish while this is open. MIT fits a tool installed with pip. GPL-3.0-only is the copyleft alternative.
+1. **The license is MIT.** `LICENSE` is included in the sdist and the wheel. The SPDX expression is `MIT`.
 2. **Keep the distribution name `agent-toolbelt`.** The command stays `atb`. On 7 December 2026, [pypi.org/project/atb](https://pypi.org/project/atb/) belonged to another maintainer (`devtud`, Async Telegram Bot). `agent-toolbelt` was not visible on PyPI or TestPyPI. A 404 does not prove the name is free; the pending publisher is the confirmation. If PyPI rejects it, stop and agree another distribution name.
 3. **GitHub environments are already in place.** `pypi` accepts tags `v*` and `testpypi` accepts branch `main`. Both require a review from `cmelgarejo`. Approve the deployment in Actions. Admins can bypass that review; use the approval instead.
 4. **Release tags are protected.** Ruleset `Protect release tags` blocks deleting or moving `v*` tags, including for the repository admin. Creating a new `vX.Y.Z` tag is still allowed. A wrong tag has to be released by editing that ruleset; do not force-push it.
-5. **Add the Trusted Publishers.** This step is on the PyPI and TestPyPI accounts, which are separate logins. Use [PyPI Publishing](https://pypi.org/manage/account/publishing/) and [TestPyPI Publishing](https://test.pypi.org/manage/account/publishing/). The names must match exactly.
+5. **Pending publishers are configured** on PyPI and TestPyPI. The names match this workflow:
 
    | Field | PyPI | TestPyPI |
    |---|---|---|
@@ -39,7 +39,7 @@ A Git tag also starts [Standalone binaries](https://github.com/cmelgarejo/agent-
 
 ## TestPyPI
 
-After the license and the TestPyPI publisher exist:
+After this pull request is merged:
 
 1. Merge the packaging pull request. `main` stays at `0.1.0` for the first production release because that version has not been uploaded.
 2. From that commit, push a branch whose only intended change is `version = "0.1.0rc1"` (use a new `rcN` if that candidate was already uploaded). Do not merge that bump back if `main` should remain `0.1.0`. Do not tag it.

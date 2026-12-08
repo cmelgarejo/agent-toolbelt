@@ -3,9 +3,6 @@ include CHANGELOG.md
 include pyproject.toml
 include atb.toml
 include LICENSE
-include LICENSE.txt
-include LICENSE.md
-include COPYING
 recursive-include prompts *.md
 recursive-include skills *.md
 recursive-include agent_toolbelt *.py
