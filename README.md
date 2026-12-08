@@ -4,11 +4,9 @@ Agent Toolbelt (`atb`) is licensed under the MIT License. It runs the software d
 
 ## Get started
 
-Install Python 3.11+, Git, and the coding-agent CLI you want to use. Agent phases use Codex by default. Once installed, run `atb` from the checkout you want to change.
+**Prerequisites:** Python 3.11+, [Git](https://git-scm.com/), and [pipx](https://pipx.pypa.io/). Install the coding-agent CLIs you plan to use; agent phases default to Codex. After installation, run `atb` from the checkout you want to change.
 
 ### Install with pipx
-
-Install [pipx](https://pipx.pypa.io/) and Python 3.11 or newer.
 
 ```sh
 pipx install agent-toolbelt
@@ -117,13 +115,21 @@ Use the same `TOOLBELT_HOME` as the original run. The Markdown report shows the 
 ### Browse runs in the terminal
 
 ```sh
-atb tui
+atb tui --theme midnight --language en
 atb tui --all
 ```
 
-Run `atb tui` in an interactive terminal with Python curses support. It opens the current project's runs. Use `--repo` for another checkout or `--all` for every project in the same state directory. Move with the arrow keys or `j` and `k`; press Enter for run activity or `p` for its report. In activity, scroll to an execution row and press Enter to inspect its execution, attempt, work, parent, event references, and reported metrics; use left/right to switch executions. The detail view groups observed harness executions by functional role and shows recent journal activity. Use `v` to cycle Visible, In progress, Finished, Archived, and Trash views, `/` to search by request or run ID, and `m` for a contextual menu of archive, restore, or move-to-trash actions (trash asks for confirmation). Use `f` to cycle the role filter, `r` to refresh runs and fetch new events incrementally, Esc to go back or cancel a menu, and `q` to quit. An execution with a start event but no finish shows liveness as unknown.
+Run `atb tui` in an interactive terminal with Python curses support (110 columns × 26 rows or wider for the dashboard layout). It opens the current project's runs. Use `--repo` for another checkout or `--all` for every project in the same state directory.
 
-The browser reads saved state. Local pause, stop, resume, and launch controls stay in the TUI. Use `atb resume` to continue a run or `atb pr` to prepare its changes for publication.
+In the wide dashboard you see the **work queue**, the selected run's SDLC **phase**, **observed roles**, compact **phase metrics**, and **recent activity**. Use **↑/↓** or `j`/`k` to change the selection; **Enter** opens run activity; **`p`** opens the rendered Markdown report; **`v`** cycles views; **`/`** searches by request or run ID; **`q`** quits. In activity, scroll to an execution row and press Enter to inspect execution, attempt, work, parent, event references, and reported metrics; use left/right to switch executions. Use `m` for archive, restore, or move-to-trash (trash asks for confirmation), `f` to cycle the role filter, `r` to refresh and fetch new events incrementally, and Esc to go back or cancel a menu. An execution with a start event but no finish shows liveness as unknown.
+
+![TUI dashboard: work queue, phase, roles, metrics, and activity](docs/images/tui-dashboard.png)
+
+![TUI run activity: roles and recent journal events](docs/images/tui-activity.png)
+
+![TUI Markdown report for the selected run](docs/images/tui-report.png)
+
+The TUI reads saved state only. Pause, stop, resume, and launch controls stay in the terminal UI. Use `atb resume` to continue a run or `atb pr` to prepare its changes for publication.
 
 ### Serve a local web API
 
@@ -131,9 +137,15 @@ The browser reads saved state. Local pause, stop, resume, and launch controls st
 atb serve --repo . --port 8765
 ```
 
-`atb serve` binds only to `127.0.0.1` and scopes every query to the chosen checkout plus its registered worktrees. It prints a one-time bootstrap URL on stderr (`http://127.0.0.1:8765/#…`). Open that URL locally so the page can exchange the fragment for an HttpOnly session cookie. Do not put the code in a query string or share it. From another machine use an SSH tunnel, for example `ssh -N -L 8765:127.0.0.1:8765 host`; the server still sees loopback Host/Origin checks.
+`atb serve` binds only to `127.0.0.1` and scopes every query to the chosen checkout plus its registered worktrees. On startup it prints a **one-time bootstrap URL on stderr**, for example `http://127.0.0.1:8765/#…`. Open that URL in a local browser so the page can exchange the URL fragment for an **HttpOnly session cookie**. Do not put the code in a query string or share it. From another machine, use an SSH tunnel such as `ssh -N -L 8765:127.0.0.1:8765 host`; the server still enforces loopback Host/Origin checks.
 
-The same origin serves the bundled web client (`agent_toolbelt/resources/web`) and JSON/SSE under `/api/v1`. The UI lists runs with the same views and search as the TUI, shows detail and an on-demand Markdown report, and supports archive / restore / move-to-trash with 409 refresh on concurrent edits. Connection state stays visible while SSE reconnects. The UI ships English, Spanish, and Brazilian Portuguese labels; requests and reports keep their original language. Authenticated clients can also call the API directly. The API never accepts disk paths or shell commands, and it does not launch, approve, pause, stop, or resume workers. Stop the server with Ctrl-C; the TUI and SQLite data keep working offline. Resources are packaged in the wheel and standalone binary with no CDN or Node runtime.
+The same origin serves the bundled web client (`agent_toolbelt/resources/web`) and JSON/SSE under `/api/v1`. Use the UI to switch **views** and **search** runs, open **run detail** (roles, attempts, metrics), load the **Markdown report** on demand, and **archive**, **restore**, or **move-to-trash** (409 responses refresh when another client changes visibility). Connection state stays visible while SSE reconnects. The UI ships English, Spanish, and Brazilian Portuguese labels; requests and reports keep their original language. Authenticated clients can call the API directly. The server never accepts disk paths or shell commands, and it does not launch, approve, pause, stop, or resume workers. Stop with **Ctrl-C**; the TUI and SQLite data keep working offline. Assets ship in the wheel and standalone binary with no CDN or Node runtime.
+
+![Web client: run list and live connection state](docs/images/web-runs.png)
+
+![Web client: run detail with roles and attempts](docs/images/web-detail.png)
+
+![Web client: loaded Markdown report](docs/images/web-report.png)
 
 ### Watch a run in Agent Virtual Office
 
@@ -518,14 +530,7 @@ Toolbelt includes selected Markdown in prompts from `atb resume`, `atb resume --
 
 ### Live TUI dashboard
 
-`atb tui` polls saved state every second without pressing `r`. At 110 columns
-and 26 rows or larger, the dashboard shows the work queue, selected run's SDLC
-phase, observed roles, compact time/token totals per phase, and recent activity. Smaller
-terminals use a compact list. Arrow keys select a work item, Enter opens its
-activity/execution details, `p` opens its rendered Markdown report, and Esc
-returns. Reports render headings, tables, emphasis, and code with Rich. Scroll
-with arrows or Page Up/Down. `f` cycles observed role filters, `t` cycles themes
-for the current session, and `q` exits. Manual refresh with `r` remains available.
+`atb tui` polls saved state every second without pressing `r`. See [Browse runs in the terminal](#browse-runs-in-the-terminal) for dashboard screenshots and the core shortcuts (↑/↓, Enter, `p`, `v`, `/`, `q`). Smaller terminals use a compact list. Reports render headings, tables, emphasis, and code with Rich; scroll with arrows or Page Up/Down. `f` cycles observed role filters, `t` cycles themes for the current session, and `q` exits. Manual refresh with `r` remains available.
 
 Configure persistent defaults in the target project's `atb.toml`:
 
