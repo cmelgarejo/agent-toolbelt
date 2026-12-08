@@ -17,6 +17,14 @@ def render(phase, task, previous=None):
 
 
 def main():
+    if sys.argv[1:2] == ["--version"]:
+        from importlib.metadata import PackageNotFoundError, version
+        try:
+            print(version("agent-toolbelt"))
+        except PackageNotFoundError:
+            print("atb: install the agent-toolbelt package to read its version", file=sys.stderr)
+            return 1
+        return 0
     if sys.argv[1:2] == ["init"]:
         from repo_init import run_init
         return run_init(sys.argv[2:])
@@ -27,7 +35,7 @@ def main():
         from workflow import run
         return run(render)
     parser = argparse.ArgumentParser(prog="atb", description=__doc__,
-        epilog="Persistent workflows: start, status, resume, run, workflow, sdlc, report, doctor, pr, runs, pr-review, watch, tui, approve, factory, archive, restore, trash, serve, feature. Project setup: init (use COMMAND --help).")
+        epilog="Persistent workflows: start, status, resume, run, workflow, sdlc, report, doctor, pr, runs, pr-review, watch, tui, approve, factory, archive, restore, trash, serve, feature. Project setup: init (use COMMAND --help). atb --version prints the installed distribution version.")
     parser.add_argument("phase", choices=PHASES)
     parser.add_argument("task")
     parser.add_argument("--handoff", type=Path)

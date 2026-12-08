@@ -5,8 +5,37 @@ on:
   push:
     branches: [main]
 
+permissions: {}
+
 jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - name: Check the release gate and build the distributions
+        run: |
+          python -m pip install 'build>=1.2' 'twine>=6'
+          python -m unittest test_release_check
+          python scripts/verify_distributions.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: distributions
+          path: |
+            dist/
+            packaging-evidence/
+          if-no-files-found: error
+
   install:
+    needs: build
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -14,21 +43,30 @@ jobs:
         python-version: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Build the wheel and install it with pipx
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: distributions
+          path: ${{ github.workspace }}
+      - name: Install the built wheel outside the checkout
+        working-directory: ${{ runner.temp }}
         env:
           PIPX_HOME: ${{ runner.temp }}/atb-pipx
           PIPX_BIN_DIR: ${{ runner.temp }}/atb-bin
+          ATB_SMOKE_WORKDIR: ${{ runner.temp }}/atb-smoke
+          ATB_SMOKE_EVIDENCE: ${{ github.workspace }}/packaging-evidence
         shell: bash
         run: |
-          python -m pip install build pipx
-          python -m build --wheel
-          python -m pipx install --python "$(python -c 'import sys; print(sys.executable)')" dist/*.whl
-          python -m pipx environment --value PIPX_BIN_DIR >> "$GITHUB_PATH"
-      - name: Render the installed resources outside the checkout
-        working-directory: ${{ runner.temp }}
-        run: |
-          python -c "import subprocess; p = subprocess.run(['atb', 'explore', 'packaging smoke'], check=True, capture_output=True, text=True); assert 'name: explore' in p.stdout; assert 'Task: packaging smoke' in p.stdout"
+          unset PYTHONPATH
+          unset PYTHONHOME
+          python -m pip install pipx
+          python "$GITHUB_WORKSPACE/scripts/pipx_smoke.py" "$GITHUB_WORKSPACE"/dist/*.whl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: smoke-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: packaging-evidence/smoke-*.txt
+          if-no-files-found: error

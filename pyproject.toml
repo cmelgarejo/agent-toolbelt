@@ -15,6 +15,7 @@ dependencies = [
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
+  "Intended Audience :: Developers",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",
@@ -22,6 +23,12 @@ classifiers = [
   "Programming Language :: Python :: 3.13",
   "Topic :: Software Development",
 ]
+
+[project.urls]
+Homepage = "https://github.com/cmelgarejo/agent-toolbelt"
+Repository = "https://github.com/cmelgarejo/agent-toolbelt"
+Issues = "https://github.com/cmelgarejo/agent-toolbelt/issues"
+Changelog = "https://github.com/cmelgarejo/agent-toolbelt/blob/main/CHANGELOG.md"
 
 [project.scripts]
 atb = "agent_toolbelt.cli:main"

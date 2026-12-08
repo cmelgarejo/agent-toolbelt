@@ -1,3 +1,26 @@
+include README.md
+include CHANGELOG.md
+include pyproject.toml
 include atb.toml
+include LICENSE
+include LICENSE.txt
+include LICENSE.md
+include COPYING
 recursive-include prompts *.md
 recursive-include skills *.md
+recursive-include agent_toolbelt *.py
+recursive-include agent_toolbelt/resources/web *
+
+exclude DESIGN.md
+exclude test_*.py
+recursive-exclude * *.py[cod]
+recursive-exclude * .DS_Store
+prune .github
+prune build
+prune dist
+prune docs
+prune integrations
+prune scripts
+prune packaging-evidence
+prune __pycache__
+prune .git
