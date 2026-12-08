@@ -1,6 +1,6 @@
 # Agent Toolbelt
 
-Agent Toolbelt (`atb`) runs the software development lifecycle (SDLC) from your checkout. It takes a change from plan through implementation, testing, review, and documentation. You can choose a coding agent for each phase, and Toolbelt saves the handoffs and check results so you can resume an interrupted run.
+Agent Toolbelt (`atb`) is licensed under the MIT License. It runs the software development lifecycle (SDLC) from your checkout. It takes a change from plan through implementation, testing, review, and documentation. You can choose a coding agent for each phase, and Toolbelt saves the handoffs and check results so you can resume an interrupted run.
 
 ## Get started
 
@@ -8,7 +8,15 @@ Install Python 3.11+, Git, and the coding-agent CLI you want to use. Agent phase
 
 ### Install with pipx
 
-Install [pipx](https://pipx.pypa.io/) and Python 3.11 or newer, then install the latest source from GitHub:
+Install [pipx](https://pipx.pypa.io/) and Python 3.11 or newer.
+
+```sh
+pipx install agent-toolbelt
+atb --help
+atb doctor
+```
+
+That command works once a release is on PyPI. Until then, install the current source from GitHub:
 
 ```sh
 pipx install git+https://github.com/cmelgarejo/agent-toolbelt.git
@@ -17,7 +25,15 @@ atb doctor
 
 On Windows, run `pipx ensurepath` if `atb` is not found after installation, then open a new terminal. The Windows install includes the curses compatibility package used by `atb tui`. Git and the coding-agent CLIs remain separate system tools; install the harnesses you plan to use and confirm them with `atb doctor`. macOS and Linux use Python's built-in curses support in an interactive terminal.
 
-To update a GitHub install, run `pipx upgrade agent-toolbelt`. To install from a local checkout while developing, run `pipx install --force .` from its root.
+`pipx upgrade agent-toolbelt` updates an install that still tracks PyPI or the original Git URL. To move a Git install onto PyPI without dropping saved runs:
+
+```sh
+pipx install --force --index-url https://pypi.org/simple/ agent-toolbelt
+```
+
+Run state stays in `TOOLBELT_HOME` (the default is `~/.local/state/agent-toolbelt`), outside the pipx environment. Each checkout keeps its own `atb.toml`. After a known-good release, pin it with `pipx install 'agent-toolbelt==X.Y.Z'`. `atb --version` prints the version from the installed package metadata.
+
+To install from a local checkout while developing, run `pipx install --force .` from its root. Publishing and recovery steps are in the [release runbook](https://github.com/cmelgarejo/agent-toolbelt/blob/main/docs/release.md).
 
 ### Download a standalone build
 

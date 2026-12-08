@@ -1,0 +1,195 @@
+# Build once in this workflow, validate those files, then publish them with OIDC.
+# id-token: write belongs only to the publish jobs. No Twine secrets.
+# Production: tag vX.Y.Z whose commit is on main, environment pypi.
+# TestPyPI: workflow_dispatch of an explicit SHA, environment testpypi.
+# Action pins are full commit SHAs. Update them with docs/release.md.
+
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full 40-character lowercase SHA to build for TestPyPI
+        required: true
+        type: string
+      version:
+        description: Unique X.Y.ZrcN already recorded in that commit
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: >-
+    ${{ github.event_name == 'workflow_dispatch' && format('testpypi-{0}', inputs.version) || format('pypi-{0}', github.ref) }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.revision || github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - name: Require the declared version, main ancestry, and a license
+        env:
+          INPUT_REVISION: ${{ inputs.revision }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          python -m pip install 'build>=1.2' 'twine>=6'
+          python -m unittest test_release_check
+          python scripts/check_release_version.py --destination "${{ github.event_name == 'workflow_dispatch' && 'testpypi' || 'pypi' }}"
+      - name: Build the sdist and wheel once
+        run: python scripts/verify_distributions.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: distributions
+          path: |
+            dist/
+            packaging-evidence/
+          if-no-files-found: error
+
+  install:
+    needs: build
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.revision || github.sha }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: distributions
+          path: ${{ github.workspace }}
+      - name: Install the built wheel outside the checkout
+        working-directory: ${{ runner.temp }}
+        env:
+          PIPX_HOME: ${{ runner.temp }}/atb-pipx
+          PIPX_BIN_DIR: ${{ runner.temp }}/atb-bin
+          ATB_SMOKE_WORKDIR: ${{ runner.temp }}/atb-smoke
+          ATB_SMOKE_EVIDENCE: ${{ github.workspace }}/packaging-evidence
+        shell: bash
+        run: |
+          unset PYTHONPATH
+          unset PYTHONHOME
+          python -m pip install 'pipx>=1.4.5,<1.19'
+          python "$GITHUB_WORKSPACE/scripts/pipx_smoke.py" "$GITHUB_WORKSPACE"/dist/*.whl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: smoke-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: packaging-evidence/smoke-*.txt
+          if-no-files-found: error
+
+  publish-testpypi:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [build, install]
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/agent-toolbelt/${{ inputs.version }}/
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: distributions
+          path: ${{ github.workspace }}
+      - name: Republish only the files this workflow already validated
+        env:
+          ATB_EXPECT_VERSION: ${{ inputs.version }}
+        run: python scripts/verify_distributions.py --check-only --version "$ATB_EXPECT_VERSION"
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist
+          attestations: false
+          skip-existing: false
+      - name: Confirm TestPyPI is serving those digests
+        run: |
+          python scripts/confirm_index.py \
+            --index https://test.pypi.org/pypi/agent-toolbelt/json \
+            --version "${{ inputs.version }}" \
+            --sums packaging-evidence/SHA256SUMS
+      - name: Show the index if the upload result is ambiguous
+        if: failure()
+        run: |
+          python scripts/confirm_index.py \
+            --index https://test.pypi.org/pypi/agent-toolbelt/json \
+            --version "${{ inputs.version }}" \
+            --sums packaging-evidence/SHA256SUMS \
+            --report-only --attempts 1
+
+  publish-pypi:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, install]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/agent-toolbelt/
+    permissions:
+      id-token: write
+      attestations: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: distributions
+          path: ${{ github.workspace }}
+      - name: Republish only the files this workflow already validated
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          python scripts/check_release_version.py --destination pypi
+          python scripts/verify_distributions.py --check-only --version "$version"
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist
+          attestations: true
+          skip-existing: false
+      - name: Confirm PyPI is serving those digests
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          python scripts/confirm_index.py \
+            --index https://pypi.org/pypi/agent-toolbelt/json \
+            --version "$version" \
+            --sums packaging-evidence/SHA256SUMS
+      - name: Show the index if the upload result is ambiguous
+        if: failure()
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          python scripts/confirm_index.py \
+            --index https://pypi.org/pypi/agent-toolbelt/json \
+            --version "$version" \
+            --sums packaging-evidence/SHA256SUMS \
+            --report-only --attempts 1
