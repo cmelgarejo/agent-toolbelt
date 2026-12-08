@@ -101,6 +101,32 @@ pipx install 'agent-toolbelt==X.Y.Z'
 
 If the publish action fails after any bytes may have reached the index, read the project JSON and the "Show the index if the upload result is ambiguous" log before running the job again. Do not delete the tag and push it again in order to retry the same filenames.
 
+## One-command release (just)
+
+Uploads still run in GitHub Actions with Trusted Publishing. From a checkout you only need **git**, **`gh` authenticated** (`gh auth login`), **Python 3.11+**, and **[just](https://github.com/casey/just)**. You do **not** need Twine or PyPI tokens on the machine; approve the `pypi` or `testpypi` environment in Actions when GitHub asks.
+
+Prerequisites on the host:
+
+```sh
+gh auth status
+python3 --version
+just --version
+```
+
+Recipes:
+
+| Command | Effect |
+|---|---|
+| `just preflight` | `test_release_check` + `verify_distributions` locally |
+| `just testpypi 0.1.2rc1` | Branch `release/testpypi-…`, push, dispatch TestPyPI |
+| `just testpypi 0.1.2rc1 -- --wait` | Same, then `gh run watch` |
+| `just pypi 0.1.2` | Requires `## 0.1.2` in `CHANGELOG.md`, bumps `pyproject.toml`, push `main`, tag `v0.1.2` |
+| `just pypi-tag 0.1.2` | Tag only when `main` already has `version = "0.1.2"` |
+| `just dry-testpypi …` / `just dry-pypi …` | Print planned git/gh steps |
+| `just watch` | Watch the latest Publish workflow |
+
+Script entry point: `python3 scripts/release_publish.py --help`.
+
 ## Local checks
 
 ```sh

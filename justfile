@@ -1,0 +1,34 @@
+# Release and packaging helpers. Uploads run in GitHub Actions (OIDC), not with local Twine.
+
+set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
+
+default:
+    @just --list
+
+# Local gates: test_release_check + verify_distributions (needs build + twine installed).
+preflight:
+    python3 scripts/release_publish.py preflight
+
+# Push release/testpypi-VERSION and dispatch TestPyPI (VERSION must be X.Y.ZrcN).
+testpypi version *FLAGS:
+    python3 scripts/release_publish.py testpypi {{version}} {{FLAGS}}
+
+# Update main to VERSION, require CHANGELOG ## VERSION, push, and tag vVERSION for PyPI.
+pypi version *FLAGS:
+    python3 scripts/release_publish.py pypi {{version}} {{FLAGS}}
+
+# Only create and push vVERSION when main already records VERSION in pyproject.toml.
+pypi-tag version *FLAGS:
+    python3 scripts/release_publish.py pypi-tag {{version}} {{FLAGS}}
+
+# Show what git/gh would do without changing the repo.
+dry-testpypi version:
+    python3 scripts/release_publish.py --dry-run testpypi {{version}}
+
+dry-pypi version:
+    python3 scripts/release_publish.py --dry-run pypi {{version}}
+
+# Watch the most recent Publish workflow run.
+watch:
+    gh run watch --repo "$(python3 scripts/release_publish.py repo)" \
+        "$(gh run list --workflow publish.yml --limit 1 --json databaseId -q '.[0].databaseId')"
