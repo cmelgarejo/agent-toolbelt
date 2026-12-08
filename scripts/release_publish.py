@@ -138,7 +138,7 @@ def require_run_id(run_id: str, workflow: str) -> str:
     if not value.isdigit():
         raise SystemExit(
             f"No workflow runs found for {workflow} in {repo_hint()}."
-            " Trigger a publish or wait for CI, then retry `just watch`."
+            " Trigger a publish or wait for CI, then retry `just watch-pypi-deploy`."
         )
     return value
 

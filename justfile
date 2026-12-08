@@ -28,10 +28,13 @@ dry-testpypi version:
 dry-pypi version:
     python3 scripts/release_publish.py --dry-run pypi {{version}}
 
-# Watch the most recent Publish workflow run.
-watch:
+# Watch the most recent Publish workflow (PyPI or TestPyPI upload in Actions).
+watch-pypi-deploy:
     python3 scripts/release_publish.py watch
 
-# Watch the most recent Package smoke run on main.
+# Alias for watch-pypi-deploy.
+watch: watch-pypi-deploy
+
+# Watch Package smoke (build + pipx matrix on main/PR; does not upload to PyPI).
 watch-package:
     python3 scripts/release_publish.py watch --workflow package.yml
