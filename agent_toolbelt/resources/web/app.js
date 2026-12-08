@@ -1,8 +1,10 @@
 import { catalog, detectLanguage, format } from "./i18n.js";
 
 const VIEWS = ["visible", "active", "finished", "archived", "trashed"];
+const THEME_KEY = "atb-theme";
 const state = {
   language: detectLanguage(),
+  theme: "dark",
   view: "visible",
   query: "",
   runs: [],
@@ -25,6 +27,58 @@ const state = {
 };
 
 const el = (id) => document.getElementById(id);
+
+function loadStoredTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch (_) {
+    /* private mode */
+  }
+  return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+}
+
+function applyTheme(theme) {
+  state.theme = theme === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = state.theme;
+  try {
+    localStorage.setItem(THEME_KEY, state.theme);
+  } catch (_) {
+    /* private mode */
+  }
+  const toggle = el("theme-toggle");
+  if (toggle) {
+    const label = t(state.theme === "light" ? "themeDark" : "themeLight");
+    toggle.textContent = state.theme === "light" ? "☀" : "☾";
+    toggle.title = label;
+    toggle.setAttribute("aria-label", label);
+  }
+}
+
+function syncLanguageFlags() {
+  const group = el("language-flags");
+  if (!group) return;
+  group.querySelectorAll(".lang-flag").forEach((button) => {
+    const active = button.dataset.lang === state.language;
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+}
+
+function shortcutSurfaceActive() {
+  if (!document.hasFocus()) return false;
+  const app = el("app");
+  if (!app || app.classList.contains("hidden")) return false;
+  if (state.modal) return false;
+  const active = document.activeElement;
+  if (active && (active.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName))) {
+    return false;
+  }
+  if (active && active.closest("#auth-panel:not(.hidden)")) return false;
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed && selection.toString().trim()) return false;
+  if (active === document.body || active === document.documentElement || active == null) return true;
+  return app.contains(active);
+}
 
 function t(key, values) {
   const messages = catalog(state.language);
@@ -670,7 +724,7 @@ function applyI18n() {
   el("list-heading").textContent = t("queue");
   el("search").placeholder = t("search");
   el("view-label").textContent = t("views." + state.view);
-  el("language-label").textContent = t("language");
+  syncLanguageFlags();
   el("refresh").textContent = t("refresh");
   el("new-task").textContent = t("newTask");
   el("open-config").textContent = t("configuration");
@@ -710,8 +764,13 @@ function bindChrome() {
   });
   el("new-task").addEventListener("click", openNewTaskModal);
   el("open-config").addEventListener("click", openConfigModal);
-  el("language").addEventListener("change", (event) => {
-    state.language = event.target.value;
+  el("theme-toggle").addEventListener("click", () => {
+    applyTheme(state.theme === "light" ? "dark" : "light");
+  });
+  el("language-flags").addEventListener("click", (event) => {
+    const button = event.target.closest(".lang-flag");
+    if (!button || !button.dataset.lang) return;
+    state.language = button.dataset.lang;
     applyI18n();
   });
   el("auth-form").addEventListener("submit", async (event) => {
@@ -728,6 +787,8 @@ function bindChrome() {
       closeModal();
       return;
     }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (!shortcutSurfaceActive()) return;
     const tag = event.target.tagName;
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
       if (event.key === "Escape" && tag === "INPUT") {
@@ -783,8 +844,8 @@ async function bootApp() {
 }
 
 async function main() {
+  applyTheme(loadStoredTheme());
   bindChrome();
-  el("language").value = state.language;
   applyI18n();
   try {
     const hash = location.hash.replace(/^#/, "");
