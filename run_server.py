@@ -5,6 +5,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+import errno
 import getpass
 import hashlib
 import hmac
@@ -57,7 +58,21 @@ STREAM_KINDS = frozenset({
 })
 WORKER_ACTIONS = frozenset({"pause", "stop", "continue", "resume"})
 IPV4_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
+CLIENT_DISCONNECT = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+CLIENT_DISCONNECT_ERRNOS = {
+    getattr(errno, name)
+    for name in ("ECONNRESET", "EPIPE", "ECONNABORTED", "ENOTCONN", "ESHUTDOWN")
+    if getattr(errno, name, None) is not None
+}
 log = logging.getLogger("atb.serve")
+
+
+def is_client_disconnect(exc):
+    if isinstance(exc, CLIENT_DISCONNECT):
+        return True
+    if isinstance(exc, OSError):
+        return getattr(exc, "errno", None) in CLIENT_DISCONNECT_ERRNOS
+    return False
 
 
 def open_db(home, writable=False):
@@ -395,6 +410,15 @@ def read_launch_log(path, limit=LAUNCH_LOG_LIMIT):
         return handle.read(limit)
 
 
+class ServeHTTPServer(ThreadingHTTPServer):
+    """Threading server that keeps peer disconnects off stderr (TUI-safe)."""
+
+    def handle_error(self, request, client_address):
+        if is_client_disconnect(sys.exc_info()[1]):
+            return
+        super().handle_error(request, client_address)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "atb-serve/1"
     protocol_version = "HTTP/1.1"
@@ -402,6 +426,14 @@ class Handler(BaseHTTPRequestHandler):
     @property
     def state(self):
         return self.server.atb_state
+
+    def handle(self):
+        try:
+            super().handle()
+        except Exception as error:
+            if is_client_disconnect(error):
+                return
+            raise
 
     def log_message(self, fmt, *args):
         # Avoid logging secrets; keep method/path/status only via safe helper.
@@ -869,8 +901,9 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self._log(200)
             self._stream_events(after, expected_gen)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
+        except Exception as error:
+            if not is_client_disconnect(error):
+                raise
         finally:
             with self.state.sse_lock:
                 self.state.sse_count -= 1
@@ -969,7 +1002,7 @@ def create_server(home, repo, port):
         raise ValueError(f"Not a directory: {repo}")
     prepare_home(home)
     state = ServeState(home, repo, port)
-    server = ThreadingHTTPServer((HOST, port), Handler)
+    server = ServeHTTPServer((HOST, port), Handler)
     server.atb_state = state
     server.daemon_threads = True
     return server, state
