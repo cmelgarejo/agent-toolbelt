@@ -148,26 +148,29 @@ def free_port():
 
 def serve_smoke(atb, repo, home):
     port = free_port()
-    env = clean_env({"TOOLBELT_HOME": str(home)})
+    origin = f"http://127.0.0.1:{port}"
+    env = clean_env({"TOOLBELT_HOME": str(home), "PYTHONUNBUFFERED": "1"})
     process = subprocess.Popen(
         [str(atb), "serve", "--repo", str(repo), "--port", str(port)],
-        cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        cwd=repo, env=env, stderr=subprocess.PIPE, text=True,
     )
-    lines = []
-
-    def read_stderr():
-        for line in process.stderr:
-            lines.append(line)
-            if "Serving" in line:
-                return
-
-    reader = threading.Thread(target=read_stderr, daemon=True)
-    reader.start()
+    started = False
     try:
-        reader.join(20)
-        if process.poll() is not None or not any("Serving" in line for line in lines):
-            fail("atb serve did not start:\n" + "".join(lines))
-        origin = f"http://127.0.0.1:{port}"
+        deadline = time.time() + 45
+        while time.time() < deadline:
+            if process.poll() is not None:
+                detail = process.stderr.read() if process.stderr else ""
+                fail(f"atb serve exited early ({process.returncode}):\n{detail}")
+            try:
+                with urllib.request.urlopen(origin + "/", timeout=2) as response:
+                    if response.status == 200:
+                        started = True
+                        break
+            except urllib.error.URLError:
+                time.sleep(0.25)
+        if not started:
+            detail = process.stderr.read() if process.stderr else ""
+            fail(f"atb serve did not start:\n{detail}")
         with urllib.request.urlopen(origin + "/", timeout=5) as response:
             page = response.read().decode()
             if response.status != 200 or "app.js" not in page:
