@@ -30,5 +30,8 @@ dry-pypi version:
 
 # Watch the most recent Publish workflow run.
 watch:
-    gh run watch --repo "$(python3 scripts/release_publish.py repo)" \
-        "$(gh run list --workflow publish.yml --limit 1 --json databaseId -q '.[0].databaseId')"
+    python3 scripts/release_publish.py watch
+
+# Watch the most recent Package smoke run on main.
+watch-package:
+    python3 scripts/release_publish.py watch --workflow package.yml

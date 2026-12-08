@@ -34,6 +34,17 @@ class ReleasePublishTest(unittest.TestCase):
             text = (root / "pyproject.toml").read_text()
             self.assertIn('version = "9.8.7"', text)
 
+    def test_require_run_id_rejects_empty(self):
+        release = load_release_publish()
+        with self.assertRaises(SystemExit):
+            release.require_run_id("", "publish.yml")
+        with self.assertRaises(SystemExit):
+            release.require_run_id("null", "publish.yml")
+
+    def test_require_run_id_accepts_numeric(self):
+        release = load_release_publish()
+        self.assertEqual(release.require_run_id("48133032764", "publish.yml"), "48133032764")
+
 
 if __name__ == "__main__":
     unittest.main()

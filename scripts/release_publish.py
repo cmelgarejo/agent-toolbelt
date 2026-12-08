@@ -133,14 +133,33 @@ def dispatch_testpypi(version: str, *, dry_run: bool, wait: bool) -> None:
         run(["git", "checkout", "main"], dry_run=False)
 
 
-def _watch_latest_publish(repo: str) -> None:
+def require_run_id(run_id: str, workflow: str) -> str:
+    value = (run_id or "").strip()
+    if not value.isdigit():
+        raise SystemExit(
+            f"No workflow runs found for {workflow} in {repo_hint()}."
+            " Trigger a publish or wait for CI, then retry `just watch`."
+        )
+    return value
+
+
+def repo_hint() -> str:
+    try:
+        return remote_repo(dry_run=False)
+    except SystemExit:
+        return "this repository"
+
+
+def latest_workflow_run_id(repo: str, workflow: str) -> str:
     run_id = run(
         [
             "gh",
             "run",
             "list",
+            "--repo",
+            repo,
             "--workflow",
-            "publish.yml",
+            workflow,
             "--limit",
             "1",
             "--json",
@@ -150,7 +169,36 @@ def _watch_latest_publish(repo: str) -> None:
         ],
         dry_run=False,
     )
+    return require_run_id(run_id, workflow)
+
+
+def watch_workflow(repo: str, workflow: str = "publish.yml") -> None:
+    run_id = latest_workflow_run_id(repo, workflow)
+    summary = run(
+        [
+            "gh",
+            "run",
+            "view",
+            run_id,
+            "--repo",
+            repo,
+            "--json",
+            "displayTitle,status,url",
+            "-q",
+            '.displayTitle + " [" + .status + "]\\n" + .url',
+        ],
+        dry_run=False,
+    )
+    if summary:
+        print(summary)
+    print(
+        "Watching workflow run (Node.js deprecation ANNOTATIONS are warnings, not failures)."
+    )
     run(["gh", "run", "watch", run_id, "--repo", repo], dry_run=False)
+
+
+def _watch_latest_publish(repo: str) -> None:
+    watch_workflow(repo, "publish.yml")
 
 
 def release_pypi(version: str, *, dry_run: bool, wait: bool, tag_only: bool) -> None:
@@ -205,6 +253,15 @@ def cmd_repo(args: argparse.Namespace) -> None:
     print(remote_repo(args.dry_run))
 
 
+def cmd_watch(args: argparse.Namespace) -> None:
+    require_tool("gh")
+    repo = remote_repo(args.dry_run)
+    if args.dry_run:
+        print(f"dry-run: would watch {args.workflow} on {repo}")
+        return
+    watch_workflow(repo, args.workflow)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="Print planned git/gh steps only")
@@ -216,6 +273,14 @@ def main() -> None:
 
     repo = sub.add_parser("repo", help="Print owner/repo for gh")
     repo.set_defaults(func=cmd_repo)
+
+    watch = sub.add_parser("watch", help="Watch the latest run of a workflow file")
+    watch.add_argument(
+        "--workflow",
+        default="publish.yml",
+        help="Workflow file name (default: publish.yml)",
+    )
+    watch.set_defaults(func=cmd_watch)
 
     testpypi = sub.add_parser("testpypi", help="Push rc branch and dispatch TestPyPI")
     testpypi.add_argument("version")

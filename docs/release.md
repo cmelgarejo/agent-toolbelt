@@ -123,7 +123,7 @@ Recipes:
 | `just pypi 0.1.2` | Requires `## 0.1.2` in `CHANGELOG.md`, bumps `pyproject.toml`, push `main`, tag `v0.1.2` |
 | `just pypi-tag 0.1.2` | Tag only when `main` already has `version = "0.1.2"` |
 | `just dry-testpypi …` / `just dry-pypi …` | Print planned git/gh steps |
-| `just watch` | Watch the latest Publish workflow |
+| `just watch` | Watch the latest Publish workflow (`package.yml` → `just watch-package`) |
 
 Script entry point: `python3 scripts/release_publish.py --help`.
 
