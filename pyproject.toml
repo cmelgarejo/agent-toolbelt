@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-toolbelt"
-version = "0.1.0"
+version = "0.1.1rc1"
 description = "Run and resume software development workflows with coding agents"
 readme = "README.md"
 license = "MIT"
