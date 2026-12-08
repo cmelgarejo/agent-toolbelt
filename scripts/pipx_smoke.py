@@ -325,7 +325,8 @@ def main():
         if upgraded.returncode != 0 and "unchanged" not in upgrade_text:
             fail("pipx upgrade/reinstall failed")
     assert_state(atb_path(), fixture, home, config_hash)
-    pipx("install", "--force", "--python", sys.executable, str(wheel))
+    pipx("uninstall", "agent-toolbelt")
+    pipx("install", "--python", sys.executable, str(wheel))
     installed = atb_path()
     outside_checkout(installed)
     assert_state(installed, fixture, home, config_hash)
