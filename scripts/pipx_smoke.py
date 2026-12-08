@@ -311,7 +311,7 @@ def main():
     previous = atb_path()
     outside_checkout(previous)
     assert_state(previous, fixture, home, config_hash)
-    upgraded = pipx("upgrade", "agent-toolbelt", check=False)
+    upgraded = pipx("upgrade", "agent-toolbelt", "--python", sys.executable, check=False)
     print(upgraded.stdout)
     print(upgraded.stderr)
     if upgraded.returncode != 0:
