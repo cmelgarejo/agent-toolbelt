@@ -75,6 +75,8 @@ const MESSAGES = {
     stoppingWorker: "Stopping…",
     launchLog: "Launch log",
     close: "Close",
+    themeLight: "Switch to light theme",
+    themeDark: "Switch to dark theme",
   },
   es: {
     title: "Trabajos",
@@ -152,6 +154,8 @@ const MESSAGES = {
     stoppingWorker: "Deteniendo…",
     launchLog: "Log de lanzamiento",
     close: "Cerrar",
+    themeLight: "Cambiar a tema claro",
+    themeDark: "Cambiar a tema oscuro",
   },
   "pt-BR": {
     title: "Tarefas",
@@ -229,6 +233,8 @@ const MESSAGES = {
     stoppingWorker: "Interrompendo…",
     launchLog: "Log de lançamento",
     close: "Fechar",
+    themeLight: "Mudar para tema claro",
+    themeDark: "Mudar para tema escuro",
   },
 };
 

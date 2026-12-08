@@ -30,14 +30,15 @@
         <h1 id="title">Runs</h1>
       </div>
       <div id="status" class="connection" data-state="loading" role="status">Loading</div>
-      <label class="control">
-        <span id="language-label">Language</span>
-        <select id="language" aria-label="Language">
-          <option value="en">English</option>
-          <option value="es">Español</option>
-          <option value="pt-BR">Português (Brasil)</option>
-        </select>
-      </label>
+      <div class="topbar-actions">
+        <button type="button" id="theme-toggle" class="icon-btn" aria-label="Theme" title="Theme">◐</button>
+        <div id="language-flags" class="lang-flags" role="group" aria-labelledby="language-label">
+          <span id="language-label" class="sr-only">Language</span>
+          <button type="button" class="lang-flag" data-lang="en" aria-label="English" title="English">🇺🇸</button>
+          <button type="button" class="lang-flag" data-lang="es" aria-label="Español" title="Español">🇪🇸</button>
+          <button type="button" class="lang-flag" data-lang="pt-BR" aria-label="Português (Brasil)" title="Português (Brasil)">🇧🇷</button>
+        </div>
+      </div>
     </header>
 
     <div class="toolbar">
