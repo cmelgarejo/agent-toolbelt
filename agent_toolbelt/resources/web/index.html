@@ -49,6 +49,8 @@
         <span class="sr-only" id="search-label">Search</span>
         <input id="search" type="search" placeholder="Search" aria-labelledby="search-label" autocomplete="off" spellcheck="false">
       </label>
+      <button type="button" id="new-task" class="primary" title="n">New task</button>
+      <button type="button" id="open-config" class="ghost" title="c">Config</button>
       <button type="button" id="refresh" class="ghost" title="r">Refresh</button>
     </div>
 
@@ -75,6 +77,17 @@
       <span id="shortcuts"></span>
       <span id="scope-note"></span>
     </footer>
+  </div>
+
+  <div id="modal-root" class="modal-root hidden" aria-hidden="true">
+    <div class="modal-backdrop" data-close="1"></div>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <header class="modal-head">
+        <h2 id="modal-title"></h2>
+        <button type="button" id="modal-close" class="ghost" aria-label="Close">×</button>
+      </header>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
   </div>
 
   <script type="module" src="/app.js"></script>

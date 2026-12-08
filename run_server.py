@@ -5,14 +5,20 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+import getpass
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import signal
+import socket
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 
@@ -34,18 +40,23 @@ def resolve_web_root():
         if (path / "index.html").is_file():
             return path
     return candidates[0]
+
+
 DEFAULT_PORT = 8765
 SSE_LIMIT = 8
 SSE_POLL = 0.5
 SSE_HEARTBEAT = 15.0
 SSE_REPLAY_MAX = 500
 REPORT_LIMIT = 256 * 1024
-BODY_LIMIT = 4 * 1024
+BODY_LIMIT = 64 * 1024
+LAUNCH_LOG_LIMIT = 65536
 REQUEST_HEADER = "1"
 STREAM_KINDS = frozenset({
     "started", "phase_finished", "attempt_started", "attempt_finished",
     "visibility_changed", "abandoned",
 })
+WORKER_ACTIONS = frozenset({"pause", "stop", "continue", "resume"})
+IPV4_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 log = logging.getLogger("atb.serve")
 
 
@@ -89,6 +100,71 @@ def summarize_run(row, metrics=None):
     }
 
 
+def detect_tailscale_ip(runner=subprocess.run):
+    try:
+        result = runner(
+            ["tailscale", "ip", "-4"],
+            capture_output=True, text=True, timeout=1.5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        candidate = line.strip()
+        if IPV4_RE.match(candidate):
+            try:
+                address = ipaddress.ip_address(candidate)
+            except ValueError:
+                continue
+            if isinstance(address, ipaddress.IPv4Address) and not address.is_loopback:
+                return str(address)
+    return None
+
+
+def detect_lan_ip():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 80))
+            candidate = sock.getsockname()[0]
+    except OSError:
+        return None
+    try:
+        address = ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv4Address) and not address.is_loopback:
+        return str(address)
+    return None
+
+
+def tunnel_endpoint(runner=subprocess.run):
+    tailscale = detect_tailscale_ip(runner=runner)
+    if tailscale:
+        return "Tailscale", tailscale
+    lan = detect_lan_ip()
+    if lan:
+        return "LAN", lan
+    return None, None
+
+
+def access_banner_lines(repo, origin, code, port, runner=subprocess.run, user=None):
+    lines = [f"Serving {repo} at {origin}/", str(code)]
+    kind, address = tunnel_endpoint(runner=runner)
+    if kind and address:
+        account = user if user is not None else getpass.getuser()
+        lines.append(f"SSH tunnel ({kind})")
+        lines.append(f"ssh -N -L {port}:127.0.0.1:{port} {account}@{address}")
+    else:
+        lines.append("SSH tunnel unavailable (no Tailscale or LAN IPv4)")
+    return lines
+
+
+def print_access_banner(repo, origin, code, port, file=None, runner=subprocess.run, user=None):
+    target = sys.stderr if file is None else file
+    for line in access_banner_lines(repo, origin, code, port, runner=runner, user=user):
+        print(line, file=target, flush=True)
+
+
 class ServeState:
     def __init__(self, home, repo, port):
         self.home = Path(home)
@@ -102,6 +178,11 @@ class ServeState:
         self.sse_lock = threading.Lock()
         self.sse_count = 0
         self.web_root = resolve_web_root()
+        self.worker_lock = threading.Lock()
+        self.launches = {}
+        self.managed = {}
+        self.paused = set()
+        self.stopping_workers = set()
         bootstrap = secrets.token_urlsafe(32)
         self.code_hash = hashlib.sha256(bootstrap.encode()).digest()
         self.bootstrap_code = bootstrap
@@ -120,6 +201,52 @@ class ServeState:
     def check_session(self, token):
         return (self.session_token is not None and isinstance(token, str)
                 and hmac.compare_digest(token, self.session_token))
+
+    def register_launch(self, process, path):
+        launch_id = Path(path).stem
+        with self.worker_lock:
+            self.launches[launch_id] = {"process": process, "path": Path(path), "run_id": None}
+        return launch_id
+
+    def sync_managed(self):
+        with self.worker_lock:
+            for launch_id, info in list(self.launches.items()):
+                process = info["process"]
+                if process.poll() is not None:
+                    self.paused.discard(process)
+                    self.stopping_workers.discard(process)
+                    continue
+                if info.get("run_id"):
+                    continue
+                try:
+                    text = info["path"].read_text(encoding="utf-8", errors="replace")[:4096]
+                except OSError:
+                    continue
+                match = re.search(r"^Run ([a-f0-9]+)$", text, re.MULTILINE)
+                if match:
+                    run_id = match.group(1)
+                    info["run_id"] = run_id
+                    self.managed[run_id] = process
+
+    def worker_status(self, run_id):
+        self.sync_managed()
+        with self.worker_lock:
+            process = self.managed.get(run_id)
+            if process is None or process.poll() is not None:
+                return None
+            if process in self.stopping_workers:
+                return "stopping"
+            if process in self.paused:
+                return "paused"
+            return "running"
+
+    def launch_for_run(self, run_id):
+        self.sync_managed()
+        with self.worker_lock:
+            for launch_id, info in self.launches.items():
+                if info.get("run_id") == run_id:
+                    return launch_id, info
+        return None, None
 
 
 def scoped_ids(db, repo):
@@ -197,10 +324,14 @@ def build_run_detail(state, run_id):
                 "passed": event.get("passed"),
                 "outcome": event.get("outcome"),
             })
+        worker = state.worker_status(run_id)
+        phase = status["phase"]
+        resumable = worker is None and phase not in ("completed", "done", "abandoned")
+        launch_id, _ = state.launch_for_run(run_id)
         return {
             "id": run_id,
             "request": status["request"],
-            "phase": status["phase"],
+            "phase": phase,
             "visibility": row["visibility"] if row["visibility"] is not None else "visible",
             "revision": int(row["revision"] or 0),
             "stop_reason": status.get("stop_reason"),
@@ -209,6 +340,9 @@ def build_run_detail(state, run_id):
             "phase_metrics": status.get("phase_metrics") or None,
             "executions": executions,
             "attempts": attempts,
+            "worker": worker,
+            "resumable": resumable,
+            "launch_id": launch_id,
         }
 
 
@@ -228,6 +362,37 @@ def build_report(state, run_id):
             truncated = body.encode()[: REPORT_LIMIT - 20].decode("utf-8", "ignore")
             body = truncated + "\n\ntruncated\n"
         return body
+
+
+def config_payload(repo):
+    from tui_settings import ConfigForm
+    form = ConfigForm(repo)
+    digest = hashlib.sha256((form.original or b"")).hexdigest()
+    fields = []
+    for (table, key, _), value in zip(form.fields, form.values):
+        fields.append({"table": table, "key": key, "value": value})
+    return {"path": str(form.path), "revision": digest, "fields": fields}
+
+
+def save_config_payload(repo, revision, values):
+    from tui_settings import ConfigForm
+    form = ConfigForm(repo)
+    digest = hashlib.sha256((form.original or b"")).hexdigest()
+    if digest != revision:
+        raise ValueError("revision_conflict")
+    if not isinstance(values, list) or len(values) != len(form.values):
+        raise ValueError("bad_request")
+    for index, value in enumerate(values):
+        if not isinstance(value, str):
+            raise ValueError("bad_request")
+        form.values[index] = value
+    path = form.save()
+    return {"path": str(path), "revision": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
+def read_launch_log(path, limit=LAUNCH_LOG_LIMIT):
+    with Path(path).open(encoding="utf-8", errors="replace") as handle:
+        return handle.read(limit)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -337,6 +502,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._run_detail(run_id)
             if path == "/api/v1/events":
                 return self._events(query)
+            if path == "/api/v1/launches":
+                return self._launches()
+            if path.startswith("/api/v1/launches/"):
+                launch_id = path[len("/api/v1/launches/"):]
+                if "/" in launch_id or not re.fullmatch(r"[a-f0-9]+", launch_id):
+                    self._json_error(404, "not_found", "Unknown route")
+                    return
+                return self._launch_detail(launch_id)
+            if path == "/api/v1/config":
+                return self._config_get()
+            if path == "/api/v1/meta":
+                return self._meta()
             self._json_error(404, "not_found", "Unknown route")
             return
 
@@ -361,6 +538,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             run_id = path[len("/api/v1/runs/"):-len("/actions")]
             return self._actions(run_id)
+        if path.startswith("/api/v1/runs/") and path.endswith("/worker"):
+            if not self._require_session() or not self._require_mutation_guards():
+                return
+            run_id = path[len("/api/v1/runs/"):-len("/worker")]
+            return self._worker(run_id)
+        if path == "/api/v1/tasks":
+            if not self._require_session() or not self._require_mutation_guards():
+                return
+            return self._tasks()
+        if path == "/api/v1/config":
+            if not self._require_session() or not self._require_mutation_guards():
+                return
+            return self._config_post()
         self._json_error(404, "not_found", "Unknown route")
 
     def _session(self):
@@ -428,6 +618,203 @@ class Handler(BaseHTTPRequestHandler):
             self._json_error(404, "not_found", "Run not found")
             return
         self._send(200, body.encode(), content_type="text/markdown; charset=utf-8")
+
+    def _meta(self):
+        from recipes import RECIPES
+        from skill_config import read_config
+        from workflow import HARNESSES
+        config = {}
+        path = self.state.repo / "atb.toml"
+        if path.exists():
+            try:
+                config = read_config(path)
+            except (OSError, ValueError):
+                config = {}
+        custom = config.get("workflows", {}) if isinstance(config.get("workflows", {}), dict) else {}
+        workflows = list(dict.fromkeys((*RECIPES, *custom)))
+        self._send(200, json.dumps({
+            "repo": str(self.state.repo),
+            "workflows": workflows,
+            "harnesses": list(HARNESSES),
+            "posix_controls": os.name == "posix",
+        }).encode())
+
+    def _launches(self):
+        self.state.sync_managed()
+        items = []
+        with self.state.worker_lock:
+            for launch_id, info in self.state.launches.items():
+                process = info["process"]
+                items.append({
+                    "id": launch_id,
+                    "run_id": info.get("run_id"),
+                    "alive": process.poll() is None,
+                    "exit_code": process.poll(),
+                })
+        self._send(200, json.dumps({"launches": items}).encode())
+
+    def _launch_detail(self, launch_id):
+        self.state.sync_managed()
+        with self.state.worker_lock:
+            info = self.state.launches.get(launch_id)
+            if info is None:
+                self._json_error(404, "not_found", "Launch not found")
+                return
+            process = info["process"]
+            path = info["path"]
+            run_id = info.get("run_id")
+        try:
+            body = read_launch_log(path)
+        except OSError:
+            self._json_error(404, "not_found", "Launch log unavailable")
+            return
+        payload = {
+            "id": launch_id,
+            "run_id": run_id,
+            "alive": process.poll() is None,
+            "exit_code": process.poll(),
+            "body": body,
+        }
+        self._send(200, json.dumps(payload).encode())
+
+    def _config_get(self):
+        try:
+            payload = config_payload(self.state.repo)
+        except (OSError, ValueError) as error:
+            self._json_error(400, "bad_request", str(error))
+            return
+        self._send(200, json.dumps(payload).encode())
+
+    def _config_post(self):
+        try:
+            body = self._read_json()
+        except ValueError as error:
+            code = str(error)
+            status = 413 if code == "payload_too_large" else 400
+            self._json_error(status, code, "Invalid config body")
+            return
+        revision = body.get("revision")
+        values = body.get("values")
+        if not isinstance(revision, str):
+            self._json_error(400, "bad_request", "revision required")
+            return
+        try:
+            result = save_config_payload(self.state.repo, revision, values)
+        except ValueError as error:
+            code = str(error)
+            if code == "revision_conflict":
+                self._json_error(409, code, "atb.toml changed while editing")
+                return
+            self._json_error(400, "bad_request", str(error))
+            return
+        except OSError as error:
+            self._json_error(400, "bad_request", str(error))
+            return
+        self._send(200, json.dumps(result).encode())
+
+    def _tasks(self):
+        try:
+            body = self._read_json()
+        except ValueError as error:
+            code = str(error)
+            status = 413 if code == "payload_too_large" else 400
+            self._json_error(status, code, "Invalid task body")
+            return
+        request = body.get("request")
+        workflow = body.get("workflow") or "sdlc"
+        check = body.get("check") or ""
+        harness = body.get("harness") or ""
+        if not isinstance(request, str) or not request.strip():
+            self._json_error(400, "bad_request", "request required")
+            return
+        for value in (workflow, check, harness):
+            if not isinstance(value, str):
+                self._json_error(400, "bad_request", "invalid task fields")
+                return
+        from tui_tasks import launch_task
+        try:
+            process, path = launch_task(self.state.home, str(self.state.repo), request, workflow, check, harness)
+        except ValueError as error:
+            self._json_error(400, "bad_request", str(error))
+            return
+        except OSError as error:
+            self._json_error(400, "bad_request", str(error))
+            return
+        launch_id = self.state.register_launch(process, path)
+        self._send(200, json.dumps({"id": launch_id, "run_id": None}).encode())
+
+    def _worker(self, run_id):
+        try:
+            body = self._read_json()
+        except ValueError as error:
+            code = str(error)
+            status = 413 if code == "payload_too_large" else 400
+            self._json_error(status, code, "Invalid worker body")
+            return
+        action = body.get("action")
+        if action not in WORKER_ACTIONS:
+            self._json_error(400, "bad_request", "action required")
+            return
+        detail = build_run_detail(self.state, run_id)
+        if detail is None:
+            self._json_error(404, "not_found", "Run not found")
+            return
+        if action == "resume":
+            if detail["worker"] is not None:
+                self._json_error(409, "conflict", "Worker already running")
+                return
+            if not detail["resumable"]:
+                self._json_error(409, "conflict", "Run is not resumable")
+                return
+            from tui_tasks import launch_worker
+            try:
+                process, path = launch_worker(self.state.home, ["resume", run_id], self.state.repo)
+            except (OSError, ValueError) as error:
+                self._json_error(400, "bad_request", str(error))
+                return
+            launch_id = self.state.register_launch(process, path)
+            with self.state.worker_lock:
+                self.state.managed[run_id] = process
+                self.state.launches[launch_id]["run_id"] = run_id
+            self._send(200, json.dumps({"ok": True, "worker": "running", "launch_id": launch_id}).encode())
+            return
+
+        self.state.sync_managed()
+        with self.state.worker_lock:
+            process = self.state.managed.get(run_id)
+        if process is None or process.poll() is not None:
+            self._json_error(409, "conflict", "No managed worker for this run")
+            return
+        if os.name != "posix":
+            self._json_error(400, "unsupported", "Process controls require macOS or Linux")
+            return
+        from tui_tasks import signal_worker
+        try:
+            if action == "pause":
+                signal_worker(process, "pause")
+                with self.state.worker_lock:
+                    self.state.paused.add(process)
+                status = "paused"
+            elif action == "continue":
+                signal_worker(process, "continue")
+                with self.state.worker_lock:
+                    self.state.paused.discard(process)
+                status = "running"
+            else:
+                with self.state.worker_lock:
+                    if process in self.state.paused:
+                        signal_worker(process, "continue")
+                        self.state.paused.discard(process)
+                    signal_worker(process, "stop")
+                    self.state.stopping_workers.add(process)
+                status = "stopping"
+        except ValueError as error:
+            self._json_error(409, "conflict", str(error))
+            return
+        except OSError as error:
+            self._json_error(400, "bad_request", str(error))
+            return
+        self._send(200, json.dumps({"ok": True, "worker": status}).encode())
 
     def _actions(self, run_id):
         try:
@@ -600,10 +987,7 @@ def serve(home, args):
 
     previous_int = signal.signal(signal.SIGINT, stop)
     previous_term = signal.signal(signal.SIGTERM, stop)
-    print(f"Serving {repo} at {state.origin}/#{state.bootstrap_code}",
-          file=__import__("sys").stderr, flush=True)
-    print(f"SSH tunnel example: ssh -N -L {port}:{HOST}:{port} host",
-          file=__import__("sys").stderr, flush=True)
+    print_access_banner(repo, state.origin, state.bootstrap_code, port)
     try:
         server.serve_forever(poll_interval=0.5)
     finally:

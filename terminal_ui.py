@@ -51,7 +51,7 @@ def wrap_terminal(line, width):
     return result
 
 
-def browse(curses, screen, load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo="", resume_task=None, mutate_run=None):
+def browse(curses, screen, load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo="", resume_task=None, mutate_run=None, toolbelt_home=None, serve_port=8765):
     if not .25 <= refresh_interval <= 60:
         raise ValueError("TUI refresh interval must be between 0.25 and 60 seconds")
     language = resolve_language(language)
@@ -124,6 +124,52 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
     last_launch_log = None
     pending_launch = None
     log_report = False
+    web_server = None
+    web_state = None
+    web_thread = None
+    web_panel = False
+    web_banner = []
+    web_stop_confirm = False
+
+    def stop_web_server():
+        nonlocal web_server, web_state, web_thread, web_panel, web_banner, web_stop_confirm
+        if web_state is not None:
+            web_state.stopping.set()
+        if web_server is not None:
+            web_server.shutdown()
+            web_server.server_close()
+        if web_thread is not None:
+            web_thread.join(timeout=3)
+        web_server = web_state = web_thread = None
+        web_panel = False
+        web_banner = []
+        web_stop_confirm = False
+
+    def start_web_server():
+        nonlocal web_server, web_state, web_thread, web_panel, web_banner, notice, web_stop_confirm
+        if web_server is not None:
+            web_panel = True
+            web_stop_confirm = False
+            return
+        if not toolbelt_home or not launch_repo:
+            notice = t('Web serve unavailable in this view.')
+            return
+        from run_server import access_banner_lines, create_server
+        import threading
+        try:
+            web_server, web_state = create_server(toolbelt_home, launch_repo, serve_port)
+        except OSError as error:
+            notice = t('Cannot start web serve: {error}', error=error)
+            web_server = web_state = None
+            return
+        web_banner = access_banner_lines(
+            launch_repo, web_state.origin, web_state.bootstrap_code, serve_port)
+        web_thread = threading.Thread(
+            target=web_server.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True)
+        web_thread.start()
+        web_panel = True
+        web_stop_confirm = False
+        notice = t('Web serve started on port {port}.', port=serve_port)
 
     def sync(run_id):
         if load_events:
@@ -372,7 +418,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                     content = content[:header_count] + content[header_count + start:]
                 panel(y, x, h, half, title, content, ("accent", "good", "warn", "accent")[index], status if index == 0 else None)
             draw(height - 2, t("Auto {seconds}s · theme {theme} · view {view} · role {role} · {language}", seconds=f"{refresh_interval:g}", theme=theme, view=t(VIEW_LABELS[list_view]), role=t(role_filter or "all"), language=language), palette.get("muted", 0))
-            draw(height - 1, t('↑/↓ Work · Enter Details · p Report · v View · / Search · m Menu · f Role · n New · q Quit'))
+            draw(height - 1, t('↑/↓ Work · Enter Details · p Report · v View · / Search · m Menu · f Role · n New · w Web · q Quit'))
 
         worker = managed.get(selected_run) if detail and report is None else None
         lifecycle = None
@@ -453,12 +499,43 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 put(y, (width - w) // 2, ' ' * w, palette.get('', 0), w)
             panel((height - h) // 2, (width - w) // 2, h, w, t('Actions'), content, 'accent')
 
+        if web_panel and settings is None and modal is None and search_draft is None and action_menu is None:
+            content = [(line, 'accent' if index in (1, 3) else 'muted')
+                       for index, line in enumerate(web_banner)]
+            if web_stop_confirm:
+                content.append((t('Stop web serve? y confirm · Esc cancel'), 'warn'))
+            else:
+                content.append((t('w Stop · Esc Close panel · select lines to copy'), 'muted'))
+            w = min(width - 4, max(48, min(110, max((len(line) for line in web_banner), default=40) + 6)))
+            h = min(height - 2, max(8, len(content) + 3))
+            for y in range((height - h) // 2, (height - h) // 2 + h):
+                put(y, (width - w) // 2, ' ' * w, palette.get('', 0), w)
+            panel((height - h) // 2, (width - w) // 2, h, w, t('Web serve'), content, 'accent')
+
         screen.refresh()
         try:
             value = screen.get_wch() if hasattr(screen, 'get_wch') else screen.getch()
             key = ord(value) if isinstance(value, str) else value
         except curses.error:
             key = -1
+        if web_panel and settings is None and modal is None and search_draft is None and action_menu is None:
+            if web_stop_confirm:
+                if key in (ord('y'), ord('Y')):
+                    stop_web_server()
+                    notice = t('Web serve stopped.')
+                elif key == 27:
+                    web_stop_confirm = False
+                continue
+            if key == ord('w'):
+                web_stop_confirm = True
+                continue
+            if key == 27:
+                web_panel = False
+                continue
+            if key in (ord('q'), ord('Q')):
+                pass
+            else:
+                continue
         if search_draft is not None:
             if key == 27:
                 search_draft = None
@@ -596,6 +673,13 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             else:
                 notice = t('New task unavailable in this view.')
             continue
+        if key == ord('w'):
+            if web_server is None:
+                start_web_server()
+            else:
+                web_panel = True
+                web_stop_confirm = False
+            continue
         if key == ord('v') and report is None and not detail:
             list_view = VIEWS[(VIEWS.index(list_view) + 1) % len(VIEWS)]
             refresh()
@@ -651,6 +735,8 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
             if any(process.poll() is None for process in paused):
                 notice = t('Resume or stop paused workers before quitting.')
                 continue
+            if web_server is not None:
+                stop_web_server()
             return 0
         if key == 27:
             if report is not None:
@@ -706,7 +792,7 @@ def browse(curses, screen, load_runs, load_report, scope, load_events=None, refr
                 scroll = max(0, scroll + step)
 
 
-def run_tui(load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo="", resume_task=None, mutate_run=None):
+def run_tui(load_runs, load_report, scope, load_events=None, refresh_interval=1.0, theme="midnight", language="en", launch_task=None, launch_repo="", resume_task=None, mutate_run=None, toolbelt_home=None, serve_port=8765):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError("atb tui requires an interactive terminal. Use atb runs or atb report for text output.")
     try:
@@ -714,6 +800,8 @@ def run_tui(load_runs, load_report, scope, load_events=None, refresh_interval=1.
     except ImportError as error:
         raise ValueError("Python curses support is required for atb tui") from error
     try:
-        return curses.wrapper(lambda screen: browse(curses, screen, load_runs, load_report, scope, load_events, refresh_interval, theme, language, launch_task, launch_repo, resume_task, mutate_run))
+        return curses.wrapper(lambda screen: browse(
+            curses, screen, load_runs, load_report, scope, load_events, refresh_interval, theme, language,
+            launch_task, launch_repo, resume_task, mutate_run, toolbelt_home, serve_port))
     except curses.error as error:
         raise ValueError(f"Cannot use this terminal: {error}") from error

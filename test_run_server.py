@@ -3,6 +3,7 @@
 from contextlib import closing
 from http.client import HTTPConnection
 from pathlib import Path
+from unittest import mock
 import json
 import sqlite3
 import tempfile
@@ -238,6 +239,91 @@ class RunServerTest(unittest.TestCase):
         self.state.stopping.set()
         self.server.shutdown()
         self.assertLess(time.monotonic() - started, 3)
+
+    def test_access_banner_prefers_tailscale_then_lan(self):
+        from io import StringIO
+        from run_server import access_banner_lines, print_access_banner
+
+        class Result:
+            def __init__(self, code, stdout):
+                self.returncode = code
+                self.stdout = stdout
+
+        lines = access_banner_lines(
+            self.repo, f"http://{HOST}:8765", "secret-code", 8765,
+            runner=lambda *a, **k: Result(0, "100.64.1.2\n"), user="demo")
+        self.assertEqual(lines[0], f"Serving {self.repo} at http://{HOST}:8765/")
+        self.assertEqual(lines[1], "secret-code")
+        self.assertEqual(lines[2], "SSH tunnel (Tailscale)")
+        self.assertEqual(lines[3], "ssh -N -L 8765:127.0.0.1:8765 demo@100.64.1.2")
+
+        class Fail:
+            returncode = 1
+            stdout = ""
+
+        with mock.patch("run_server.detect_lan_ip", return_value="192.168.1.40"):
+            lines = access_banner_lines(
+                self.repo, f"http://{HOST}:8765", "secret-code", 8765,
+                runner=lambda *a, **k: Fail(), user="demo")
+        self.assertEqual(lines[2], "SSH tunnel (LAN)")
+        self.assertEqual(lines[3], "ssh -N -L 8765:127.0.0.1:8765 demo@192.168.1.40")
+
+        with mock.patch("run_server.detect_lan_ip", return_value=None):
+            lines = access_banner_lines(
+                self.repo, f"http://{HOST}:8765", "secret-code", 8765,
+                runner=lambda *a, **k: Fail(), user="demo")
+        self.assertEqual(lines[2], "SSH tunnel unavailable (no Tailscale or LAN IPv4)")
+
+        buf = StringIO()
+        print_access_banner(
+            self.repo, f"http://{HOST}:8765", "secret-code", 8765,
+            file=buf, runner=lambda *a, **k: Result(0, "100.64.9.9\n"), user="demo")
+        text = buf.getvalue()
+        self.assertIn("\nsecret-code\n", text)
+        self.assertIn("ssh -N -L 8765:127.0.0.1:8765 demo@100.64.9.9\n", text)
+
+    def test_config_roundtrip_and_worker_requires_managed_process(self):
+        import subprocess
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.repo)], check=True)
+        (self.repo / "atb.toml").write_text(
+            '[checks]\ntest="true"\n[harnesses]\n[skills]\n[phase_skills]\n[tui]\ntheme="midnight"\nlanguage="en"\nrefresh_interval=1\n',
+            encoding="utf-8")
+        status, _, body = self._request("GET", "/api/v1/config", cookie=self.cookie)
+        self.assertEqual(status, 200, body)
+        payload = json.loads(body)
+        self.assertTrue(payload["fields"])
+        values = [field["value"] for field in payload["fields"]]
+        for index, field in enumerate(payload["fields"]):
+            if field["table"] == "tui" and field["key"] == "refresh_interval":
+                values[index] = "2"
+        status, _, body = self._request(
+            "POST", "/api/v1/config",
+            {"revision": payload["revision"], "values": values},
+            cookie=self.cookie)
+        self.assertEqual(status, 200, body)
+        saved = (self.repo / "atb.toml").read_text(encoding="utf-8")
+        self.assertIn("refresh_interval", saved)
+        status, _, body = self._request(
+            "POST", "/api/v1/config",
+            {"revision": payload["revision"], "values": values},
+            cookie=self.cookie)
+        self.assertEqual(status, 409, body)
+
+        status, _, body = self._request(
+            "POST", "/api/v1/runs/active-run/worker",
+            {"action": "pause"}, cookie=self.cookie)
+        self.assertEqual(status, 409, body)
+        self.assertEqual(json.loads(body)["error"]["code"], "conflict")
+
+        status, _, body = self._request(
+            "POST", "/api/v1/tasks", {"request": ""}, cookie=self.cookie)
+        self.assertEqual(status, 400, body)
+
+        status, _, body = self._request("GET", "/api/v1/meta", cookie=self.cookie)
+        self.assertEqual(status, 200, body)
+        meta = json.loads(body)
+        self.assertIn("sdlc", meta["workflows"])
+        self.assertEqual(meta["repo"], str(self.repo.resolve()))
 
 
 if __name__ == "__main__":

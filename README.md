@@ -121,7 +121,7 @@ atb tui --all
 
 Run `atb tui` in an interactive terminal with Python curses support (110 columns × 26 rows or wider for the dashboard layout). It opens the current project's runs. Use `--repo` for another checkout or `--all` for every project in the same state directory.
 
-In the wide dashboard you see the **work queue**, the selected run's SDLC **phase**, **observed roles**, compact **phase metrics**, and **recent activity**. Use **↑/↓** or `j`/`k` to change the selection; **Enter** opens run activity; **`p`** opens the rendered Markdown report; **`v`** cycles views; **`/`** searches by request or run ID; **`q`** quits. In activity, scroll to an execution row and press Enter to inspect execution, attempt, work, parent, event references, and reported metrics; use left/right to switch executions. Use `m` for archive, restore, or move-to-trash (trash asks for confirmation), `f` to cycle the role filter, `r` to refresh and fetch new events incrementally, and Esc to go back or cancel a menu. An execution with a start event but no finish shows liveness as unknown.
+In the wide dashboard you see the **work queue**, the selected run's SDLC **phase**, **observed roles**, compact **phase metrics**, and **recent activity**. Use **↑/↓** or `j`/`k` to change the selection; **Enter** opens run activity; **`p`** opens the rendered Markdown report; **`v`** cycles views; **`/`** searches by request or run ID; **`q`** quits. In activity, scroll to an execution row and press Enter to inspect execution, attempt, work, parent, event references, and reported metrics; use left/right to switch executions. Use `m` for archive, restore, or move-to-trash (trash asks for confirmation), `f` to cycle the role filter, `r` to refresh and fetch new events incrementally, **`w`** to start or stop the local web serve for the current checkout, and Esc to go back or cancel a menu. An execution with a start event but no finish shows liveness as unknown.
 
 ![TUI dashboard: work queue, phase, roles, metrics, and activity](docs/images/tui-dashboard.png)
 
@@ -129,7 +129,7 @@ In the wide dashboard you see the **work queue**, the selected run's SDLC **phas
 
 ![TUI Markdown report for the selected run](docs/images/tui-report.png)
 
-The TUI reads saved state only. Pause, stop, resume, and launch controls stay in the terminal UI. Use `atb resume` to continue a run or `atb pr` to prepare its changes for publication.
+The TUI can launch new tasks, edit `atb.toml`, and pause, stop, or resume workers it started. Use `atb resume` to continue a run from the CLI or `atb pr` to prepare its changes for publication.
 
 ### Serve a local web API
 
@@ -137,9 +137,9 @@ The TUI reads saved state only. Pause, stop, resume, and launch controls stay in
 atb serve --repo . --port 8765
 ```
 
-`atb serve` binds only to `127.0.0.1` and scopes every query to the chosen checkout plus its registered worktrees. On startup it prints a **one-time bootstrap URL on stderr**, for example `http://127.0.0.1:8765/#…`. Open that URL in a local browser so the page can exchange the URL fragment for an **HttpOnly session cookie**. Do not put the code in a query string or share it. From another machine, use an SSH tunnel such as `ssh -N -L 8765:127.0.0.1:8765 host`; the server still enforces loopback Host/Origin checks.
+`atb serve` binds only to `127.0.0.1` and scopes every query to the chosen checkout plus its registered worktrees. On startup it prints the origin, the **one-time bootstrap code on its own line**, and a ready-to-copy SSH tunnel command that prefers a Tailscale IPv4 and falls back to the LAN address. Open `http://127.0.0.1:8765/` and paste the code, or use a URL with the fragment. Do not put the code in a query string or share it. From another machine, use the printed tunnel; the server still enforces loopback Host/Origin checks. You can also start and stop the same loopback server from `atb tui` with **`w`**.
 
-The same origin serves the bundled web client (`agent_toolbelt/resources/web`) and JSON/SSE under `/api/v1`. Use the UI to switch **views** and **search** runs, open **run detail** (roles, attempts, metrics), load the **Markdown report** on demand, and **archive**, **restore**, or **move-to-trash** (409 responses refresh when another client changes visibility). Connection state stays visible while SSE reconnects. The UI ships English, Spanish, and Brazilian Portuguese labels; requests and reports keep their original language. Authenticated clients can call the API directly. The server never accepts disk paths or shell commands, and it does not launch, approve, pause, stop, or resume workers. Stop with **Ctrl-C**; the TUI and SQLite data keep working offline. Assets ship in the wheel and standalone binary with no CDN or Node runtime.
+The same origin serves the bundled web client (`agent_toolbelt/resources/web`) and JSON/SSE under `/api/v1`. Use the UI to switch **views** and **search** runs, open **run detail** (roles, attempts, metrics), load the **Markdown report** in a modal, start a **new task**, edit **project configuration**, and **pause**, **stop**, or **resume** workers launched by this process, plus **archive**, **restore**, or **move-to-trash** (409 responses refresh when another client changes visibility). Connection state stays visible while SSE reconnects. The UI ships English, Spanish, and Brazilian Portuguese labels; requests and reports keep their original language. Authenticated clients can call the API directly. The server never accepts free-form disk paths or shell commands, and it does not approve handoffs. Stop with **Ctrl-C** or **`w`** in the TUI; SQLite data keep working offline. Assets ship in the wheel and standalone binary with no CDN or Node runtime.
 
 ![Web client: run list and live connection state](docs/images/web-runs.png)
 

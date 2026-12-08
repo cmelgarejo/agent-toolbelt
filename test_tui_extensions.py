@@ -75,7 +75,7 @@ class ExtensionTest(unittest.TestCase):
             launches.append(args)
             return Process(), Path('/tmp/nonexistent-atb-test.log')
         screen = Screen([ord('n'), ord('a'), 27, ord('n'), *map(ord, 'Add email tests'), 9, 9, 9, 9, 10, ord('q')])
-        browse(Curses, screen, lambda: [], lambda _: '', 'repo', launch_task=launch, launch_repo='/repo', language='es')
+        browse(Curses, screen, lambda *a, **k: [], lambda _: '', 'repo', launch_task=launch, launch_repo='/repo', language='es')
         self.assertEqual(launches, [('/repo', 'Add email tests', 'sdlc', '', '')])
         self.assertIn('Nueva tarea', '\n'.join(screen.lines))
 
@@ -109,4 +109,39 @@ class ExtensionTest(unittest.TestCase):
                 process, log = launch_task(state, str(repo), '--help', check='true')
                 self.assertNotEqual(process.wait(timeout=20), 0)
             self.assertIn('Run ', log.read_text())
+
+    def test_web_serve_toggle_from_tui(self):
+        class Curses:
+            error = RuntimeError
+            A_BOLD, A_DIM, A_REVERSE = 1, 2, 4
+            KEY_UP, KEY_DOWN, KEY_PPAGE, KEY_NPAGE, KEY_ENTER, KEY_LEFT, KEY_RIGHT = 259, 258, 339, 338, 343, 260, 261
+            @staticmethod
+            def curs_set(_): pass
+        class Screen:
+            def __init__(self, keys): self.keys, self.lines = list(keys), []
+            def keypad(self, _): pass
+            def timeout(self, _): pass
+            def getmaxyx(self): return (40, 140)
+            def erase(self): pass
+            def addstr(self, y, x, line, style=0): self.lines.append(line)
+            def refresh(self): pass
+            def getch(self): return self.keys.pop(0)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            home = root / 'state'
+            home.mkdir()
+            repo = root / 'repo'
+            repo.mkdir()
+            import socket
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1', 0))
+                port = sock.getsockname()[1]
+            screen = Screen([ord('w'), ord('w'), ord('y'), ord('q')])
+            with patch('run_server.detect_tailscale_ip', return_value='100.64.0.8'), \
+                 patch('run_server.getpass.getuser', return_value='tester'):
+                browse(Curses, screen, lambda *a, **k: [], lambda _: '', str(repo),
+                       toolbelt_home=home, launch_repo=str(repo), serve_port=port)
+            text = '\n'.join(screen.lines)
+            self.assertIn('Web serve', text)
+            self.assertIn('100.64.0.8', text)
 

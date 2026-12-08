@@ -20,6 +20,8 @@ const state = {
   detailAbort: null,
   source: null,
   detailLoading: false,
+  meta: null,
+  modal: null,
 };
 
 const el = (id) => document.getElementById(id);
@@ -86,17 +88,118 @@ function safeHref(url) {
   return null;
 }
 
-function renderMarkdown(text) {
-  const escaped = escapeText(text);
-  const withCode = escaped.replace(/```[\s\S]*?```/g, (block) => {
-    const body = block.replace(/^```[^\n]*\n?/, "").replace(/```$/, "");
-    return `<pre class="report">${body}</pre>`;
-  });
-  const withLinks = withCode.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
+function inlineMarkdown(text) {
+  let value = escapeText(text);
+  value = value.replace(/`([^`]+)`/g, (_, code) => `<code>${code}</code>`);
+  value = value.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  value = value.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, (_, prefix, body) => `${prefix}<em>${body}</em>`);
+  value = value.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
     const safe = safeHref(href);
     return safe ? `<a href="${escapeText(safe)}" rel="noopener noreferrer">${label}</a>` : label;
   });
-  return `<div class="report-html">${withLinks.replace(/\n\n/g, "<br><br>")}</div>`;
+  return value;
+}
+
+function renderTable(rows) {
+  if (rows.length < 2) return rows.map((row) => `<p>${inlineMarkdown(row)}</p>`).join("");
+  const cells = rows.map((row) => row.replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim()));
+  const isSep = (row) => row.every((cell) => /^:?-{3,}:?$/.test(cell));
+  let head = cells[0];
+  let body = cells.slice(1);
+  if (body.length && isSep(body[0])) body = body.slice(1);
+  else {
+    head = null;
+    body = cells;
+  }
+  const headHtml = head
+    ? `<thead><tr>${head.map((cell) => `<th>${inlineMarkdown(cell)}</th>`).join("")}</tr></thead>`
+    : "";
+  const bodyHtml = `<tbody>${body.map((row) =>
+    `<tr>${row.map((cell) => `<td>${inlineMarkdown(cell)}</td>`).join("")}</tr>`).join("")}</tbody>`;
+  return `<table class="md-table">${headHtml}${bodyHtml}</table>`;
+}
+
+function renderMarkdown(text) {
+  const source = String(text ?? "").replace(/\r\n?/g, "\n");
+  const parts = [];
+  let cursor = 0;
+  const fence = /```([^\n]*)\n?([\s\S]*?)```/g;
+  let match;
+  while ((match = fence.exec(source))) {
+    if (match.index > cursor) parts.push({ type: "text", value: source.slice(cursor, match.index) });
+    parts.push({ type: "code", lang: match[1].trim(), value: match[2].replace(/\n$/, "") });
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < source.length) parts.push({ type: "text", value: source.slice(cursor) });
+
+  const html = [];
+  for (const part of parts) {
+    if (part.type === "code") {
+      html.push(`<pre class="report"><code>${escapeText(part.value)}</code></pre>`);
+      continue;
+    }
+    const lines = part.value.split("\n");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) {
+        i += 1;
+        continue;
+      }
+      const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+      if (heading) {
+        const level = heading[1].length;
+        html.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`);
+        i += 1;
+        continue;
+      }
+      if (/^\|.+\|$/.test(line.trim())) {
+        const rows = [];
+        while (i < lines.length && /^\|.+\|$/.test(lines[i].trim())) {
+          rows.push(lines[i].trim());
+          i += 1;
+        }
+        html.push(renderTable(rows));
+        continue;
+      }
+      if (/^>\s?/.test(line)) {
+        const quotes = [];
+        while (i < lines.length && /^>\s?/.test(lines[i])) {
+          quotes.push(lines[i].replace(/^>\s?/, ""));
+          i += 1;
+        }
+        html.push(`<blockquote>${quotes.map((item) => `<p>${inlineMarkdown(item)}</p>`).join("")}</blockquote>`);
+        continue;
+      }
+      if (/^([-*+]|\d+\.)\s+/.test(line) || /^\s{2,}([-*+]|\d+\.)\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && (/^([-*+]|\d+\.)\s+/.test(lines[i]) || /^\s{2,}([-*+]|\d+\.)\s+/.test(lines[i]))) {
+          const nested = /^\s{2,}/.test(lines[i]);
+          const body = lines[i].replace(/^\s*([-*+]|\d+\.)\s+/, "");
+          items.push({ nested, body });
+          i += 1;
+        }
+        const ordered = /^\d+\./.test(line.trim());
+        const tag = ordered ? "ol" : "ul";
+        html.push(`<${tag}>${items.map((item) =>
+          `<li class="${item.nested ? "nested" : ""}">${inlineMarkdown(item.body)}</li>`).join("")}</${tag}>`);
+        continue;
+      }
+      const paragraph = [line];
+      i += 1;
+      while (i < lines.length && lines[i].trim()
+        && !/^(#{1,6})\s+/.test(lines[i])
+        && !/^\|.+\|$/.test(lines[i].trim())
+        && !/^>\s?/.test(lines[i])
+        && !/^([-*+]|\d+\.)\s+/.test(lines[i])
+        && !/^\s{2,}([-*+]|\d+\.)\s+/.test(lines[i])) {
+        paragraph.push(lines[i]);
+        i += 1;
+      }
+      html.push(`<p>${paragraph.map(inlineMarkdown).join("<br>")}</p>`);
+    }
+  }
+  return `<div class="report-html">${html.join("")}</div>`;
 }
 
 function formatTokens(tokens) {
@@ -127,6 +230,43 @@ function actionButtons(detail) {
   if (visibility === "archived") actions.push(["restore", "restore"], ["trash", "trash"]);
   if (visibility === "trashed") actions.push(["restore", "restore"]);
   return actions;
+}
+
+function workerButtons(detail) {
+  const buttons = [];
+  const worker = detail.worker;
+  const posix = state.meta && state.meta.posix_controls;
+  if (worker === "running" && posix) {
+    buttons.push(["pause", "pauseWorker"], ["stop", "stopWorker"]);
+  } else if (worker === "paused" && posix) {
+    buttons.push(["continue", "continueWorker"], ["stop", "stopWorker"]);
+  } else if (worker === "stopping") {
+    buttons.push(["stopping", "stoppingWorker"]);
+  } else if (detail.resumable) {
+    buttons.push(["resume", "resumeWorker"]);
+  }
+  if (detail.launch_id) buttons.push(["log", "launchLog"]);
+  return buttons;
+}
+
+function closeModal() {
+  state.modal = null;
+  const root = el("modal-root");
+  root.classList.add("hidden");
+  root.setAttribute("aria-hidden", "true");
+  el("modal-body").innerHTML = "";
+  el("modal-title").textContent = "";
+}
+
+function openModal(title, bodyHtml, { focusSelector } = {}) {
+  state.modal = { title };
+  const root = el("modal-root");
+  el("modal-title").textContent = title;
+  el("modal-body").innerHTML = bodyHtml;
+  root.classList.remove("hidden");
+  root.setAttribute("aria-hidden", "false");
+  const focus = focusSelector ? el("modal-body").querySelector(focusSelector) : null;
+  if (focus) focus.focus();
 }
 
 function renderList() {
@@ -181,10 +321,12 @@ function renderDetail() {
   const buttons = actionButtons(detail)
     .map(([action, label]) => `<button type="button" data-action="${action}" class="${action === "trash" ? "danger" : ""}">${escapeText(t(label))}</button>`)
     .join("");
-
-  const reportBlock = state.reportLoading
-    ? `<div class="skeleton"><span></span><span></span><span></span></div>`
-    : (state.report ? renderMarkdown(state.report) : `<p class="empty">${escapeText(t("loadReport"))}</p>`);
+  const workers = workerButtons(detail)
+    .map(([action, label]) => {
+      const disabled = action === "stopping" ? "disabled" : "";
+      return `<button type="button" data-worker="${action}" ${disabled}>${escapeText(t(label))}</button>`;
+    })
+    .join("");
 
   panel.innerHTML = `
     <div class="detail-head">
@@ -200,23 +342,29 @@ function renderDetail() {
       <div class="fact"><span class="label">${escapeText(t("workflow"))}</span><span class="value">${escapeText(detail.workflow || "—")}</span></div>
       <div class="fact"><span class="label">${escapeText(t("visibility"))}</span><span class="value">${escapeText(detail.visibility)}</span></div>
       <div class="fact"><span class="label">${escapeText(t("revision"))}</span><span class="value">${escapeText(detail.revision)}</span></div>
+      <div class="fact"><span class="label">${escapeText(t("worker"))}</span><span class="value">${escapeText(detail.worker || t("workerIdle"))}</span></div>
     </div>
     <div class="fact">
       <span class="label">${escapeText(t("stopReason"))}</span>
       <span class="value">${escapeText(detail.stop_reason || "—")}</span>
     </div>
-    <div class="actions">${buttons}
+    <div class="actions">${buttons}${workers}
       <button type="button" id="load-report" ${state.reportLoading ? "disabled" : ""}>${escapeText(t("loadReport"))}</button>
     </div>
     ${state.notice ? `<p class="notice">${escapeText(state.notice)}</p>` : ""}
     <section class="section"><h3>${escapeText(t("roles"))}</h3><ul>${roles}</ul></section>
     <section class="section"><h3>${escapeText(t("attempts"))}</h3><ul>${attempts}</ul></section>
     <section class="section"><h3>${escapeText(t("metrics"))}</h3>${formatMetrics(detail.phase_metrics)}</section>
-    <section class="section"><h3>${escapeText(t("report"))}</h3><div id="report-body">${reportBlock}</div></section>
   `;
 
   panel.querySelectorAll("[data-action]").forEach((button) => {
     button.addEventListener("click", () => mutate(button.dataset.action));
+  });
+  panel.querySelectorAll("[data-worker]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (button.dataset.worker === "log") return openLaunchLog(detail.launch_id);
+      return workerAction(button.dataset.worker);
+    });
   });
   const load = panel.querySelector("#load-report");
   if (load) load.addEventListener("click", loadReport);
@@ -252,6 +400,12 @@ async function loadSnapshot({ quiet } = {}) {
   state.generation = payload.generation;
   renderList();
   setConnection("connected");
+}
+
+async function loadMeta() {
+  const response = await api("/api/v1/meta");
+  if (!response.ok) return;
+  state.meta = await response.json();
 }
 
 async function selectRun(id) {
@@ -296,10 +450,23 @@ async function loadReport() {
       return;
     }
     state.report = await response.text();
+    openModal(t("report"), renderMarkdown(state.report));
   } finally {
     state.reportLoading = false;
     renderDetail();
   }
+}
+
+async function openLaunchLog(launchId) {
+  if (!launchId) return;
+  const response = await api(`/api/v1/launches/${launchId}`);
+  if (!response.ok) {
+    state.notice = t("error");
+    renderDetail();
+    return;
+  }
+  const payload = await response.json();
+  openModal(t("launchLog"), renderMarkdown("```text\n" + (payload.body || "") + "\n```"));
 }
 
 async function mutate(action) {
@@ -325,6 +492,134 @@ async function mutate(action) {
   state.notice = "";
   await loadSnapshot({ quiet: true });
   renderDetail();
+}
+
+async function workerAction(action) {
+  if (!state.detail) return;
+  const response = await api(`/api/v1/runs/${state.detail.id}/worker`, {
+    method: "POST",
+    body: JSON.stringify({ action }),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    state.notice = (payload.error && payload.error.message) || t("error");
+    renderDetail();
+    return;
+  }
+  state.notice = "";
+  await selectRun(state.detail.id);
+  await loadSnapshot({ quiet: true });
+}
+
+function openNewTaskModal() {
+  const workflows = (state.meta && state.meta.workflows) || ["sdlc"];
+  const harnesses = ["", ...((state.meta && state.meta.harnesses) || [])];
+  const repo = (state.meta && state.meta.repo) || "";
+  openModal(t("newTask"), `
+    <form id="task-form" class="form-grid">
+      <label><span>${escapeText(t("repository"))}</span>
+        <input value="${escapeText(repo)}" disabled>
+      </label>
+      <label><span>${escapeText(t("request"))}</span>
+        <textarea id="task-request" rows="4" required maxlength="10000"></textarea>
+      </label>
+      <label><span>${escapeText(t("workflow"))}</span>
+        <select id="task-workflow">${workflows.map((name) =>
+          `<option value="${escapeText(name)}" ${name === "sdlc" ? "selected" : ""}>${escapeText(name)}</option>`).join("")}</select>
+      </label>
+      <label><span>${escapeText(t("checkCommand"))}</span>
+        <input id="task-check" maxlength="1000" placeholder="${escapeText(t("blankDefault"))}">
+      </label>
+      <label><span>${escapeText(t("harness"))}</span>
+        <select id="task-harness">${harnesses.map((name) =>
+          `<option value="${escapeText(name)}">${escapeText(name || t("blankDefault"))}</option>`).join("")}</select>
+      </label>
+      <p class="hint">${escapeText(t("taskHint"))}</p>
+      <p id="task-error" class="notice hidden"></p>
+      <div class="actions">
+        <button type="submit" class="primary">${escapeText(t("startTask"))}</button>
+        <button type="button" class="ghost" data-close="1">${escapeText(t("cancel"))}</button>
+      </div>
+    </form>
+  `, { focusSelector: "#task-request" });
+  const form = el("modal-body").querySelector("#task-form");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const error = el("modal-body").querySelector("#task-error");
+    error.classList.add("hidden");
+    const body = {
+      request: el("modal-body").querySelector("#task-request").value,
+      workflow: el("modal-body").querySelector("#task-workflow").value,
+      check: el("modal-body").querySelector("#task-check").value,
+      harness: el("modal-body").querySelector("#task-harness").value,
+    };
+    const response = await api("/api/v1/tasks", { method: "POST", body: JSON.stringify(body) });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      error.textContent = (payload.error && payload.error.message) || t("error");
+      error.classList.remove("hidden");
+      return;
+    }
+    closeModal();
+    state.notice = t("taskStarted");
+    await loadSnapshot({ quiet: true });
+    renderDetail();
+  });
+}
+
+async function openConfigModal() {
+  const response = await api("/api/v1/config");
+  if (!response.ok) {
+    state.notice = t("error");
+    renderDetail();
+    return;
+  }
+  const payload = await response.json();
+  const fields = payload.fields.map((field, index) => {
+    const label = field.key === "+" ? t("newSkill") : `${field.table}.${field.key}`;
+    return `<label><span>${escapeText(label)}</span>
+      <input data-index="${index}" value="${escapeText(field.value)}" maxlength="10000">
+    </label>`;
+  }).join("");
+  openModal(t("configuration"), `
+    <form id="config-form" class="form-grid">
+      <p class="hint mono">${escapeText(payload.path)}</p>
+      ${fields}
+      <p id="config-error" class="notice hidden"></p>
+      <div class="actions">
+        <button type="submit" class="primary">${escapeText(t("saveConfig"))}</button>
+        <button type="button" class="ghost" data-close="1">${escapeText(t("cancel"))}</button>
+      </div>
+    </form>
+  `, { focusSelector: "input[data-index]" });
+  const form = el("modal-body").querySelector("#config-form");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const error = el("modal-body").querySelector("#config-error");
+    error.classList.add("hidden");
+    const values = [...el("modal-body").querySelectorAll("input[data-index]")]
+      .sort((a, b) => Number(a.dataset.index) - Number(b.dataset.index))
+      .map((input) => input.value);
+    const save = await api("/api/v1/config", {
+      method: "POST",
+      body: JSON.stringify({ revision: payload.revision, values }),
+    });
+    if (save.status === 409) {
+      error.textContent = t("configConflict");
+      error.classList.remove("hidden");
+      return;
+    }
+    if (!save.ok) {
+      const body = await save.json().catch(() => ({}));
+      error.textContent = (body.error && body.error.message) || t("error");
+      error.classList.remove("hidden");
+      return;
+    }
+    closeModal();
+    state.notice = t("configSaved");
+    await loadMeta();
+    renderDetail();
+  });
 }
 
 function scheduleInvalidate() {
@@ -377,6 +672,8 @@ function applyI18n() {
   el("view-label").textContent = t("views." + state.view);
   el("language-label").textContent = t("language");
   el("refresh").textContent = t("refresh");
+  el("new-task").textContent = t("newTask");
+  el("open-config").textContent = t("configuration");
   el("auth-title").textContent = t("signIn");
   el("auth-code-label").textContent = t("code");
   el("auth-submit").textContent = t("signIn");
@@ -411,6 +708,8 @@ function bindChrome() {
     await loadSnapshot();
     if (state.selectedId) await selectRun(state.selectedId);
   });
+  el("new-task").addEventListener("click", openNewTaskModal);
+  el("open-config").addEventListener("click", openConfigModal);
   el("language").addEventListener("change", (event) => {
     state.language = event.target.value;
     applyI18n();
@@ -420,7 +719,15 @@ function bindChrome() {
     const code = new FormData(event.target).get("code");
     if (await exchange(code)) await bootApp();
   });
+  el("modal-close").addEventListener("click", closeModal);
+  el("modal-root").addEventListener("click", (event) => {
+    if (event.target.dataset.close) closeModal();
+  });
   document.addEventListener("keydown", async (event) => {
+    if (state.modal && event.key === "Escape") {
+      closeModal();
+      return;
+    }
     const tag = event.target.tagName;
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
       if (event.key === "Escape" && tag === "INPUT") {
@@ -450,6 +757,10 @@ function bindChrome() {
       el("search").select();
     } else if (event.key === "p" && state.selectedId) {
       await loadReport();
+    } else if (event.key === "n") {
+      openNewTaskModal();
+    } else if (event.key === "c") {
+      await openConfigModal();
     } else if (event.key === "r") {
       await loadSnapshot();
       if (state.selectedId) await selectRun(state.selectedId);
@@ -460,6 +771,7 @@ function bindChrome() {
 async function bootApp() {
   applyI18n();
   try {
+    await loadMeta();
     await loadSnapshot();
     openEvents();
   } catch (error) {

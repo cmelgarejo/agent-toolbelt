@@ -127,10 +127,10 @@ class SettingsTest(unittest.TestCase):
             def getch(self): return self.keys.pop(0)
         before = self.config.read_bytes()
         screen = Screen([ord('c'), 21, *map(ord, 'false'), 27, ord('q')])
-        browse(Curses, screen, lambda: [], lambda _: '', str(self.repo), launch_repo=str(self.repo))
+        browse(Curses, screen, lambda *a, **k: [], lambda _: '', str(self.repo), launch_repo=str(self.repo))
         self.assertEqual(self.config.read_bytes(), before)
         screen = Screen([ord('c'), 21, *map(ord, 'false'), Curses.KEY_F2, ord('q')])
-        browse(Curses, screen, lambda: [], lambda _: '', str(self.repo), launch_repo=str(self.repo))
+        browse(Curses, screen, lambda *a, **k: [], lambda _: '', str(self.repo), launch_repo=str(self.repo))
         import tomllib
         self.assertEqual(tomllib.loads(self.config.read_text())['checks']['test'], 'false')
         self.assertIn('ATB configuration', '\n'.join(screen.lines))

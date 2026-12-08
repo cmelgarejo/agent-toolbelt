@@ -117,10 +117,30 @@ MESSAGES = {
     '↑/↓ Work · Enter Details · p Report · v View · / Search · m Menu · f Role · n New · q Quit': (
         '↑/↓ Trabajo · Enter Detalles · p Reporte · v Vista · / Buscar · m Menú · f Rol · n Nueva · q Salir',
         '↑/↓ Tarefa · Enter Detalhes · p Relatório · v Vista · / Buscar · m Menu · f Papel · n Nova · q Sair'),
+    '↑/↓ Work · Enter Details · p Report · v View · / Search · m Menu · f Role · n New · w Web · q Quit': (
+        '↑/↓ Trabajo · Enter Detalles · p Reporte · v Vista · / Buscar · m Menú · f Rol · n Nueva · w Web · q Salir',
+        '↑/↓ Tarefa · Enter Detalhes · p Relatório · v Vista · / Buscar · m Menu · f Papel · n Nova · w Web · q Sair'),
     'Auto {seconds}s · theme {theme} · view {view} · role {role} · {language}': (
         'Auto {seconds}s · tema {theme} · vista {view} · rol {role} · {language}',
         'Auto {seconds}s · tema {theme} · vista {view} · papel {role} · {language}'),
     'visibility_changed': ('visibilidad cambiada', 'visibilidade alterada'),
+    'Web serve': ('Web serve', 'Web serve'),
+    'Web serve unavailable in this view.': (
+        'Web serve no disponible en esta vista.',
+        'Web serve indisponível nesta tela.'),
+    'Cannot start web serve: {error}': (
+        'No se pudo iniciar web serve: {error}',
+        'Não foi possível iniciar o web serve: {error}'),
+    'Web serve started on port {port}.': (
+        'Web serve iniciado en el puerto {port}.',
+        'Web serve iniciado na porta {port}.'),
+    'Web serve stopped.': ('Web serve detenido.', 'Web serve interrompido.'),
+    'Stop web serve? y confirm · Esc cancel': (
+        '¿Detener web serve? y confirma · Esc cancela',
+        'Interromper web serve? y confirma · Esc cancela'),
+    'w Stop · Esc Close panel · select lines to copy': (
+        'w Detener · Esc Cerrar panel · seleccioná líneas para copiar',
+        'w Interromper · Esc Fechar painel · selecione linhas para copiar'),
 }
 
 

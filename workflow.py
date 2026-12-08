@@ -789,7 +789,8 @@ def browse_runs(home, args):
     return run_tui(load_runs, load_report, "All projects" if args.all else str(repo), load_events,
                    launch_task=launcher, launch_repo=str(repo),
                    resume_task=lambda task: launch_worker(home, ["resume", task], repo),
-                   mutate_run=mutate_run, **options)
+                   mutate_run=mutate_run, toolbelt_home=None if args.all else home,
+                   **options)
 
 
 def record_publication(db, task, commit, target, branch):
