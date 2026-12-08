@@ -2,17 +2,20 @@
 
 from contextlib import closing
 from http.client import HTTPConnection
+from io import StringIO
 from pathlib import Path
 from unittest import mock
+import errno
 import json
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
 import unittest
 
 from run_admin import ensure_run_admin_schema
-from run_server import HOST, create_server
+from run_server import HOST, ServeHTTPServer, create_server, is_client_disconnect
 from test_run_admin import LEGACY_SCHEMA, seed_run
 
 
@@ -240,8 +243,29 @@ class RunServerTest(unittest.TestCase):
         self.server.shutdown()
         self.assertLess(time.monotonic() - started, 3)
 
+    def test_client_disconnect_is_silent_on_stderr(self):
+        self.assertTrue(is_client_disconnect(ConnectionResetError(errno.ECONNRESET, "reset")))
+        self.assertTrue(is_client_disconnect(BrokenPipeError(errno.EPIPE, "pipe")))
+        self.assertTrue(is_client_disconnect(OSError(errno.ECONNRESET, "reset")))
+        self.assertFalse(is_client_disconnect(ValueError("boom")))
+        self.assertIsInstance(self.server, ServeHTTPServer)
+
+        captured = StringIO()
+        with mock.patch.object(sys, "stderr", captured):
+            try:
+                raise ConnectionResetError(errno.ECONNRESET, "Connection reset by peer")
+            except ConnectionResetError:
+                self.server.handle_error(None, (HOST, 1))
+        self.assertEqual(captured.getvalue(), "")
+
+        with mock.patch.object(sys, "stderr", captured):
+            try:
+                raise RuntimeError("unexpected serve failure")
+            except RuntimeError:
+                self.server.handle_error(None, (HOST, 1))
+        self.assertIn("unexpected serve failure", captured.getvalue())
+
     def test_access_banner_prefers_tailscale_then_lan(self):
-        from io import StringIO
         from run_server import access_banner_lines, print_access_banner
 
         class Result:
