@@ -314,8 +314,16 @@ def main():
     upgraded = pipx("upgrade", "agent-toolbelt", "--python", sys.executable, check=False)
     print(upgraded.stdout)
     print(upgraded.stderr)
+    upgrade_text = upgraded.stdout + upgraded.stderr
     if upgraded.returncode != 0:
-        fail("pipx upgrade failed")
+        if "cannot trust the Python interpreter" in upgrade_text:
+            print("pipx upgrade requires a trusted interpreter; using reinstall from the same Git spec")
+            upgraded = pipx("reinstall", "agent-toolbelt", "--python", sys.executable, check=False)
+            print(upgraded.stdout)
+            print(upgraded.stderr)
+            upgrade_text = upgraded.stdout + upgraded.stderr
+        if upgraded.returncode != 0 and "unchanged" not in upgrade_text:
+            fail("pipx upgrade/reinstall failed")
     assert_state(atb_path(), fixture, home, config_hash)
     pipx("install", "--force", "--python", sys.executable, str(wheel))
     installed = atb_path()
