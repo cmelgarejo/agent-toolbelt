@@ -38,3 +38,10 @@ watch: watch-pypi-deploy
 # Watch Package smoke (build + pipx matrix on main/PR; does not upload to PyPI).
 watch-package:
     python3 scripts/release_publish.py watch --workflow package.yml
+
+# End-to-end: TestPyPI rc1, auto changelog PR, merge, tag, PyPI (requires clean main).
+ship spec *FLAGS:
+    python3 scripts/release_publish.py --wait ship {{spec}} {{FLAGS}}
+
+dry-ship spec:
+    python3 scripts/release_publish.py --dry-run --wait ship {{spec}}

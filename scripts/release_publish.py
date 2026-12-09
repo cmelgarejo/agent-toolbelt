@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +28,18 @@ def load_gate():
 
 
 GATE = load_gate()
+
+
+def load_release_version():
+    spec = importlib.util.spec_from_file_location(
+        "release_version", SCRIPTS / "release_version.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+RV = load_release_version()
 
 
 def run(cmd: list[str], *, cwd: Path | None = None, dry_run: bool = False) -> str:
@@ -62,6 +76,54 @@ def set_pyproject_version(version: str, *, dry_run: bool) -> None:
         print(f"dry-run: would set pyproject.toml version to {version}")
         return
     path.write_text(new_text)
+
+
+def prepend_changelog(version: str, body: str, *, dry_run: bool) -> None:
+    path = ROOT / "CHANGELOG.md"
+    text = path.read_text(encoding="utf-8") if path.is_file() else "# Changelog\n\n"
+    if f"## {version}" in text:
+        raise SystemExit(f"CHANGELOG.md already contains ## {version}")
+    block = f"## {version}\n\n{body.strip()}\n\n"
+    marker = "# Changelog\n\n"
+    if marker in text:
+        text = text.replace(marker, f"{marker}{block}", 1)
+    else:
+        text = f"# Changelog\n\n{block}{text}"
+    if dry_run:
+        print(f"dry-run: would prepend CHANGELOG ## {version}")
+        return
+    path.write_text(text, encoding="utf-8")
+
+
+def changelog_from_git(since_ref: str, *, dry_run: bool) -> str:
+    if dry_run:
+        return "- (dry-run) commits since last tag"
+    lines = run(
+        ["git", "log", f"{since_ref}..HEAD", "--pretty=format:- %s"],
+        dry_run=False,
+    ).splitlines()
+    return "\n".join(lines) if lines else "- Maintenance release."
+
+
+def latest_production_tag(*, dry_run: bool) -> str | None:
+    if dry_run:
+        return "v0.1.0"
+    tags = [line.strip() for line in run(["git", "tag", "-l", "v*"], dry_run=False).splitlines()]
+    best = None
+    for tag in tags:
+        match = RV.TAG_VERSION.fullmatch(tag)
+        if not match:
+            continue
+        version = f"{match.group(1)}.{match.group(2)}.{match.group(3)}"
+        if best is None or RV.compare(version, best) > 0:
+            best = version
+    return f"v{best}" if best else None
+
+
+def sync_main(*, dry_run: bool) -> None:
+    run(["git", "fetch", "origin", "main"], dry_run=dry_run)
+    run(["git", "checkout", "main"], dry_run=dry_run)
+    run(["git", "pull", "--ff-only", "origin", "main"], dry_run=dry_run)
 
 
 def changelog_has_version(version: str) -> bool:
@@ -201,6 +263,239 @@ def _watch_latest_publish(repo: str) -> None:
     watch_workflow(repo, "publish.yml")
 
 
+def gh_api_json(method: str, endpoint: str, payload: dict | None = None, *, dry_run: bool) -> object:
+    cmd = ["gh", "api", endpoint]
+    if method != "GET":
+        cmd = ["gh", "api", "--method", method, endpoint]
+    if payload is not None:
+        if dry_run:
+            print(f"dry-run: gh api {method} {endpoint} {json.dumps(payload)}")
+            return payload
+        proc = subprocess.run(
+            cmd,
+            input=json.dumps(payload),
+            text=True,
+            capture_output=True,
+            check=True,
+            cwd=ROOT,
+        )
+        return json.loads(proc.stdout) if proc.stdout.strip() else {}
+    if dry_run:
+        print(f"dry-run: gh api {method} {endpoint}")
+        return []
+    out = run(cmd, dry_run=False)
+    return json.loads(out) if out else []
+
+
+def approve_environment(repo: str, run_id: str, environment: str, *, dry_run: bool) -> bool:
+    pending = gh_api_json("GET", f"repos/{repo}/actions/runs/{run_id}/pending_deployments", dry_run=dry_run)
+    if dry_run:
+        return True
+    for item in pending:
+        name = item.get("environment", {}).get("name")
+        if name != environment:
+            continue
+        if not item.get("current_user_can_approve"):
+            print(f"cannot approve environment {environment}; waiting for a reviewer")
+            return False
+        env_id = item["environment"]["id"]
+        gh_api_json(
+            "POST",
+            f"repos/{repo}/actions/runs/{run_id}/pending_deployments",
+            {
+                "environment_ids": [env_id],
+                "state": "approved",
+                "comment": f"Approve {environment} release via release_publish ship",
+            },
+            dry_run=False,
+        )
+        print(f"approved environment {environment} for run {run_id}")
+        return True
+    return False
+
+
+def publish_run_id(repo: str, *, dry_run: bool, attempts: int = 12) -> str:
+    for _ in range(attempts):
+        run_id = run(
+            [
+                "gh",
+                "run",
+                "list",
+                "--repo",
+                repo,
+                "--workflow",
+                "publish.yml",
+                "--limit",
+                "1",
+                "--json",
+                "databaseId",
+                "-q",
+                ".[0].databaseId",
+            ],
+            dry_run=dry_run,
+        )
+        if run_id and run_id.strip().isdigit():
+            return run_id.strip()
+        if not dry_run:
+            time.sleep(5)
+    return require_run_id("", "publish.yml")
+
+
+def wait_for_publish_run(repo: str, environment: str, *, dry_run: bool, approve: bool) -> None:
+    if dry_run:
+        print(f"dry-run: would wait for publish.yml and approve environment {environment}")
+        return
+    run_id = publish_run_id(repo, dry_run=False)
+    deadline = time.time() + 3600
+    approved_once = False
+    while time.time() < deadline:
+        payload = json.loads(
+            run(
+                [
+                    "gh",
+                    "run",
+                    "view",
+                    run_id,
+                    "--repo",
+                    repo,
+                    "--json",
+                    "status,conclusion",
+                ],
+                dry_run=False,
+            )
+        )
+        status = payload.get("status", "")
+        conclusion = payload.get("conclusion")
+        if status == "completed":
+            if conclusion != "success":
+                raise SystemExit(f"publish workflow {run_id} finished with {conclusion}")
+            return
+        if approve and status == "waiting" and not approved_once:
+            if approve_environment(repo, run_id, environment, dry_run=False):
+                approved_once = True
+        time.sleep(8)
+    raise SystemExit(f"timed out waiting for publish run {run_id}")
+
+
+def open_release_pr(version: str, *, dry_run: bool, auto_merge: bool) -> str:
+    branch = f"release/{version}"
+    run(["git", "checkout", "-b", branch], dry_run=dry_run)
+    set_pyproject_version(version, dry_run=dry_run)
+    since = latest_production_tag(dry_run=dry_run) or "origin/main"
+    notes = changelog_from_git(since, dry_run=dry_run)
+    prepend_changelog(version, notes, dry_run=dry_run)
+    run(["git", "add", "pyproject.toml", "CHANGELOG.md"], dry_run=dry_run)
+    run(
+        ["git", "commit", "-m", f"Release {version} for PyPI and pipx installs."],
+        dry_run=dry_run,
+    )
+    run(["git", "push", "-u", "origin", branch], dry_run=dry_run)
+    if dry_run:
+        return "0"
+    pr_url = run(
+        [
+            "gh",
+            "pr",
+            "create",
+            "--base",
+            "main",
+            "--head",
+            branch,
+            "--title",
+            f"Release {version}",
+            "--body",
+            f"Automated release PR for `{version}`.\n\n"
+            "Merging updates `pyproject.toml` and `CHANGELOG.md` on `main`. "
+            f"Tag `v{version}` is created after merge for PyPI.",
+        ],
+        dry_run=False,
+    )
+    pr_number = pr_url.rstrip("/").split("/")[-1]
+    if not pr_number.isdigit():
+        pr_number = run(
+            ["gh", "pr", "list", "--head", branch, "--json", "number", "-q", ".[0].number"],
+            dry_run=False,
+        )
+    if auto_merge:
+        run(
+            [
+                "gh",
+                "pr",
+                "merge",
+                pr_number,
+                "--squash",
+                "--auto",
+                "--delete-branch",
+            ],
+            dry_run=False,
+        )
+    else:
+        print(f"open release PR: {pr_url}")
+    return pr_number
+
+
+def wait_pr_merged(pr_number: str, *, dry_run: bool, timeout: int = 3600) -> None:
+    if dry_run:
+        print(f"dry-run: would wait for PR #{pr_number} to merge")
+        return
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        state = run(
+            ["gh", "pr", "view", pr_number, "--json", "state", "-q", ".state"],
+            dry_run=False,
+        )
+        if state == "MERGED":
+            return
+        if state == "CLOSED":
+            raise SystemExit(f"PR #{pr_number} closed without merging")
+        time.sleep(15)
+    raise SystemExit(f"timed out waiting for PR #{pr_number} to merge")
+
+
+def ship_release(
+    version_spec: str,
+    *,
+    dry_run: bool,
+    skip_testpypi: bool,
+    auto_merge: bool,
+    auto_approve: bool,
+    wait: bool,
+) -> None:
+    require_tool("git")
+    require_tool("gh")
+    require_clean_tree(dry_run)
+    sync_main(dry_run=dry_run)
+    current = GATE.project_version(ROOT)
+    try:
+        version = RV.resolve_target(version_spec, current)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if RV.compare(version, current) <= 0:
+        raise SystemExit(f"target version {version} must be greater than pyproject {current}")
+    repo = remote_repo(dry_run)
+    rc = f"{version}rc1"
+    print(f"shipping {version} (from {current}); testpypi rc={rc}")
+
+    if not skip_testpypi:
+        dispatch_testpypi(rc, dry_run=dry_run, wait=False)
+        if wait and not dry_run:
+            wait_for_publish_run(repo, "testpypi", dry_run=False, approve=auto_approve)
+
+    sync_main(dry_run=dry_run)
+    pr_number = open_release_pr(version, dry_run=dry_run, auto_merge=auto_merge)
+    if auto_merge:
+        wait_pr_merged(pr_number, dry_run=dry_run)
+    elif not dry_run:
+        print(f"merge PR #{pr_number} on GitHub, then run: just pypi-tag {version}")
+        return
+
+    sync_main(dry_run=dry_run)
+    release_pypi(version, dry_run=dry_run, wait=False, tag_only=True)
+    if wait and not dry_run:
+        wait_for_publish_run(repo, "pypi", dry_run=False, approve=auto_approve)
+    print(f"release {version} complete; verify https://pypi.org/project/agent-toolbelt/{version}/")
+
+
 def release_pypi(version: str, *, dry_run: bool, wait: bool, tag_only: bool) -> None:
     tag = f"v{version}"
     if not GATE.TAG_RE.fullmatch(tag):
@@ -296,6 +591,36 @@ def main() -> None:
     tag.add_argument("version")
     tag.set_defaults(
         func=lambda a: release_pypi(a.version, dry_run=a.dry_run, wait=a.wait, tag_only=True)
+    )
+
+    ship = sub.add_parser(
+        "ship",
+        help="TestPyPI rc, release PR with auto changelog, merge, tag, and PyPI",
+    )
+    ship.add_argument(
+        "version_spec",
+        help="patch, minor, major, or an explicit X.Y.Z greater than pyproject.toml",
+    )
+    ship.add_argument("--skip-testpypi", action="store_true")
+    ship.add_argument(
+        "--no-auto-merge",
+        action="store_true",
+        help="Open the release PR but do not enable auto-merge",
+    )
+    ship.add_argument(
+        "--no-approve",
+        action="store_true",
+        help="Do not approve testpypi/pypi environments via gh (wait for manual approval)",
+    )
+    ship.set_defaults(
+        func=lambda a: ship_release(
+            a.version_spec,
+            dry_run=a.dry_run,
+            skip_testpypi=a.skip_testpypi,
+            auto_merge=not a.no_auto_merge,
+            auto_approve=not a.no_approve,
+            wait=a.wait,
+        )
     )
 
     args = parser.parse_args()

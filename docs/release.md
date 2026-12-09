@@ -128,6 +128,35 @@ Recipes:
 
 Script entry point: `python3 scripts/release_publish.py --help`.
 
+### One-shot after a feature lands on `main`
+
+When `main` is green and your working tree is clean:
+
+```sh
+just ship patch
+# or: just ship minor | just ship 0.2.0
+```
+
+`just ship` (via `release_publish.py ship --wait`) will:
+
+1. Compute the next version (`patch` / `minor` / `major`, or an explicit `X.Y.Z`).
+2. Publish **`X.Y.Zrc1`** to TestPyPI from a throwaway branch (same as `just testpypi`).
+3. Open a **release PR** that bumps `pyproject.toml` and prepends `CHANGELOG.md` with commits since the last `v*` tag.
+4. **Auto-merge** the PR when checks pass (squash; requires auto-merge enabled on the repo).
+5. Tag **`vX.Y.Z`** on updated `main` and trigger PyPI publish.
+6. **Approve** `testpypi` / `pypi` environments through `gh` when your account is allowed to, then wait for both workflows to finish.
+
+Flags:
+
+| Flag | Effect |
+|---|---|
+| `just dry-ship patch` | Print the full sequence without changing git or GitHub |
+| `just ship patch -- --skip-testpypi` | Skip the TestPyPI rc step |
+| `just ship patch -- --no-auto-merge` | Open the PR only; you merge manually, then `just pypi-tag X.Y.Z` |
+| `just ship patch -- --no-approve` | Do not approve environments; approve in the Actions UI and use `just watch-pypi-deploy` |
+
+Requirements: `gh` must be logged in as someone who can merge to `main` and approve the `pypi` / `testpypi` environments. If `X.Y.Zrc1` was already uploaded, use a manual `just testpypi X.Y.Zrc2` before shipping or adjust the rc logic in a follow-up.
+
 ## Local checks
 
 ```sh
