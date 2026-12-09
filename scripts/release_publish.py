@@ -152,7 +152,7 @@ def remote_repo(dry_run: bool) -> str:
     raise SystemExit(f"could not parse GitHub repo from origin URL: {url}")
 
 
-def dispatch_testpypi(version: str, *, dry_run: bool, wait: bool) -> None:
+def dispatch_testpypi(version: str, *, dry_run: bool, wait: bool) -> str | None:
     if not GATE.RC_RE.fullmatch(version):
         raise SystemExit("TestPyPI requires a version like X.Y.ZrcN")
     require_tool("git")
@@ -187,12 +187,16 @@ def dispatch_testpypi(version: str, *, dry_run: bool, wait: bool) -> None:
         dry_run=dry_run,
     )
     repo = remote_repo(dry_run)
+    run_id = None
+    if not dry_run:
+        run_id = dispatch_publish_run_id(repo, dry_run=False)
     print(f"TestPyPI publish dispatched for {version} at {sha} on branch {branch}")
     print(f"Approve environment testpypi if required: https://github.com/{repo}/actions/workflows/publish.yml")
     if wait and not dry_run:
         _watch_latest_publish(repo)
     if not dry_run:
         run(["git", "checkout", "main"], dry_run=False)
+    return run_id
 
 
 def require_run_id(run_id: str, workflow: str) -> str:
@@ -264,25 +268,27 @@ def _watch_latest_publish(repo: str) -> None:
 
 
 def gh_api_json(method: str, endpoint: str, payload: dict | None = None, *, dry_run: bool) -> object:
-    cmd = ["gh", "api", endpoint]
-    if method != "GET":
-        cmd = ["gh", "api", "--method", method, endpoint]
     if payload is not None:
         if dry_run:
             print(f"dry-run: gh api {method} {endpoint} {json.dumps(payload)}")
             return payload
+        cmd = ["gh", "api", "--method", method, endpoint, "--input", "-"]
+        body = json.dumps(payload)
         proc = subprocess.run(
             cmd,
-            input=json.dumps(payload),
+            input=body,
             text=True,
             capture_output=True,
-            check=True,
             cwd=ROOT,
         )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise SystemExit(f"gh api {method} {endpoint} failed: {detail}")
         return json.loads(proc.stdout) if proc.stdout.strip() else {}
     if dry_run:
         print(f"dry-run: gh api {method} {endpoint}")
         return []
+    cmd = ["gh", "api", endpoint] if method == "GET" else ["gh", "api", "--method", method, endpoint]
     out = run(cmd, dry_run=False)
     return json.loads(out) if out else []
 
@@ -314,6 +320,11 @@ def approve_environment(repo: str, run_id: str, environment: str, *, dry_run: bo
     return False
 
 
+def dispatch_publish_run_id(repo: str, *, dry_run: bool, attempts: int = 18) -> str:
+    """Return the newest publish.yml run id (appears shortly after workflow_dispatch)."""
+    return publish_run_id(repo, dry_run=dry_run, attempts=attempts)
+
+
 def publish_run_id(repo: str, *, dry_run: bool, attempts: int = 12) -> str:
     for _ in range(attempts):
         run_id = run(
@@ -341,11 +352,18 @@ def publish_run_id(repo: str, *, dry_run: bool, attempts: int = 12) -> str:
     return require_run_id("", "publish.yml")
 
 
-def wait_for_publish_run(repo: str, environment: str, *, dry_run: bool, approve: bool) -> None:
+def wait_for_publish_run(
+    repo: str,
+    environment: str,
+    *,
+    dry_run: bool,
+    approve: bool,
+    run_id: str | None = None,
+) -> None:
     if dry_run:
         print(f"dry-run: would wait for publish.yml and approve environment {environment}")
         return
-    run_id = publish_run_id(repo, dry_run=False)
+    run_id = run_id or publish_run_id(repo, dry_run=False)
     deadline = time.time() + 3600
     approved_once = False
     while time.time() < deadline:
@@ -477,9 +495,15 @@ def ship_release(
     print(f"shipping {version} (from {current}); testpypi rc={rc}")
 
     if not skip_testpypi:
-        dispatch_testpypi(rc, dry_run=dry_run, wait=False)
+        testpypi_run_id = dispatch_testpypi(rc, dry_run=dry_run, wait=False)
         if wait and not dry_run:
-            wait_for_publish_run(repo, "testpypi", dry_run=False, approve=auto_approve)
+            wait_for_publish_run(
+                repo,
+                "testpypi",
+                dry_run=False,
+                approve=auto_approve,
+                run_id=testpypi_run_id,
+            )
 
     sync_main(dry_run=dry_run)
     pr_number = open_release_pr(version, dry_run=dry_run, auto_merge=auto_merge)
@@ -492,7 +516,13 @@ def ship_release(
     sync_main(dry_run=dry_run)
     release_pypi(version, dry_run=dry_run, wait=False, tag_only=True)
     if wait and not dry_run:
-        wait_for_publish_run(repo, "pypi", dry_run=False, approve=auto_approve)
+        wait_for_publish_run(
+            repo,
+            "pypi",
+            dry_run=False,
+            approve=auto_approve,
+            run_id=publish_run_id(repo, dry_run=False),
+        )
     print(f"release {version} complete; verify https://pypi.org/project/agent-toolbelt/{version}/")
 
 
