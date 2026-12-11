@@ -123,6 +123,8 @@ Run `atb tui` in an interactive terminal with Python curses support (110 columns
 
 In the wide dashboard you see the **work queue**, the selected run's SDLC **phase**, **observed roles**, compact **phase metrics**, and **recent activity**. Use **↑/↓** or `j`/`k` to change the selection; **Enter** opens run activity; **`p`** opens the rendered Markdown report; **`v`** cycles views; **`/`** searches by request or run ID; **`q`** quits. In activity, scroll to an execution row and press Enter to inspect execution, attempt, work, parent, event references, and reported metrics; use left/right to switch executions. Use `m` for archive, restore, or move-to-trash (trash asks for confirmation), `f` to cycle the role filter, `r` to refresh and fetch new events incrementally, **`w`** to start or stop the local web serve for the current checkout, and Esc to go back or cancel a menu. An execution with a start event but no finish shows liveness as unknown.
 
+The TUI and web client screenshots use the same sample notes project.
+
 ![TUI dashboard: work queue, phase, roles, metrics, and activity](docs/images/tui-dashboard.png)
 
 ![TUI run activity: roles and recent journal events](docs/images/tui-activity.png)
@@ -143,7 +145,7 @@ The same origin serves the bundled web client (`agent_toolbelt/resources/web`) a
 
 ![Web client: run list and live connection state](docs/images/web-runs.png)
 
-![Web client: run detail with roles and attempts](docs/images/web-detail.png)
+![Web client: run detail with roles, attempts, and phase metrics](docs/images/web-detail.png)
 
 ![Web client: loaded Markdown report](docs/images/web-report.png)
 
